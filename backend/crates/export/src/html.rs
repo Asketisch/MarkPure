@@ -17,7 +17,8 @@ pub fn export_html(
     theme_css: Option<&str>,
 ) -> String {
     let raw_body = to_html_with_diagrams_and_footnotes(markdown);
-    let body = sanitize_body(&raw_body);
+    let sanitized = sanitize_body(&raw_body);
+    let body = upgrade_mermaid_fallbacks(&sanitized);
 
     let theme = theme_css.unwrap_or(DEFAULT_CSS);
 
@@ -131,7 +132,7 @@ fn sanitize_body(html: &str) -> String {
 
 /// 从标签内文移除 href/src 指向危险 scheme 的属性。
 /// `<a href="javascript:...">` → `<a>`。大小写不敏感，并容忍
-/// scheme 前的空白/控制字符（`jav	ascript:` 混淆是常见手法）。
+/// scheme 前的空白/控制字符（`jav\tascript:` 混淆是常见手法）。
 fn strip_dangerous_urls(tag_inner: &str) -> String {
     let lower = tag_inner.to_ascii_lowercase();
     let mut ranges_to_remove: Vec<(usize, usize)> = Vec::new();
@@ -283,6 +284,43 @@ fn strip_event_handlers(tag_inner: &str) -> String {
     out
 }
 
+/// When the Markdown converter emitted a `<pre class="mermaid-fallback">`,
+/// ask the deep `render` seam for an inline SVG. Whether a diagram is
+/// available is decided in one place; this adapter only handles markup.
+fn upgrade_mermaid_fallbacks(html: &str) -> String {
+    const START: &str = r#"<pre class="mermaid-fallback"><code>"#;
+    const MID: &str = r#"</code><div class="mermaid-error">"#;
+    const END: &str = r#"</div></pre>"#;
+    if !html.contains(START) {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(s) = rest.find(START) {
+        out.push_str(&rest[..s]);
+        let after_start = &rest[s + START.len()..];
+        if let Some(m) = after_start.find(MID) {
+            let encoded_src = &after_start[..m];
+            let after_mid = &after_start[m + MID.len()..];
+            if let Some(e) = after_mid.find(END) {
+                let raw_src = encoded_src
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&");
+                if let Some(svg) = crate::render::mermaid_svg(&raw_src) {
+                    out.push_str(&format!(r#"<div class="mermaid">{svg}</div>"#));
+                    rest = &after_mid[e + END.len()..];
+                    continue;
+                }
+            }
+        }
+        out.push_str(START);
+        rest = after_start;
+    }
+    out.push_str(rest);
+    out
+}
+
 const DEFAULT_CSS: &str = r#"
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
@@ -387,5 +425,13 @@ mod tests {
         let out = export_html("body", "T", None);
         assert!(out.contains("Content-Security-Policy"), "no CSP meta: {out}");
         assert!(out.contains("script-src 'none'"), "CSP didn't disable scripts");
+    }
+
+    #[test]
+    fn mermaid_block_renders_pure_rust_svg() {
+        let _guard = crate::render::backend_guard(crate::render::Backend::PureRust);
+        let md = "# Chart\n\n```mermaid\nflowchart TD\n    A[Start] --> B[Done]\n```\n";
+        let out = export_html(md, "T", None);
+        assert!(out.contains(r#"<div class="mermaid"><svg"#), "expected pure-Rust SVG in HTML");
     }
 }

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 4128838b11e2ace95e0d43eea19ec7ed27786be74355841780502cee5a7795ec # shrinks to anchors = [(1, 21, 1)], deltas = [-1, -21]
+cc 75873c45840ee9e6588a1171e5f5479f6c71ddfc56eea3bf2476fb3c2f4e86d2 # shrinks to anchors = [(5, 1, 7), (27, 9, 1)], probes = [13]

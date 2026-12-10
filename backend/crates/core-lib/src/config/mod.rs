@@ -18,4 +18,4 @@ mod workspace_roots;
 // `legacy.rs` 已声明 `pub struct AppConfig` 及其固有方法；我们在这里
 // 再导出该类型，让公共路径保持 `mt_core::AppConfig`。`workspace_roots`
 // 模块通过自己的 `impl AppConfig` 块添加更多固有方法。
-pub use legacy::AppConfig;
+pub use legacy::{AppConfig, TextWidth};

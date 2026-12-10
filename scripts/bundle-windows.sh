@@ -62,8 +62,7 @@ MarkPure - A WYSIWYG Markdown editor
 
 说明
 ----
-- 系统需已启用 WebView2 运行时（Windows 10/11 默认自带；
-  若缺失，系统会自动提示安装）。
+- 纯 Rust GPUI + DirectX 12 原生 GPU 渲染，无需 WebView2 或浏览器运行时。
 - markpure.ico 供手动创建快捷方式时使用，
   exe 本身已内嵌图标。
 EOF

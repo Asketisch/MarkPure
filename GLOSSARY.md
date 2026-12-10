@@ -1,0 +1,47 @@
+# MarkPure 领域词汇表（GLOSSARY）
+
+> 架构审查（2026-12-10）落地后确立的领域名词与深化模块清单。
+> 用词约定：module / interface / implementation / depth / seam / adapter / leverage / locality。
+
+## 领域概念
+
+| 术语 | 定义 |
+|---|---|
+| **工作区（Workspace）** | 一个文件夹即一个工作区；支持多根（multi-root）。 |
+| **文档（Document）** | rope 文本缓冲 + 解析态；Rust 侧持有全文，前端只渲染。 |
+| **分支式撤销树（Undo Tree）** | 撤销历史是树不是栈；可跳转任意分支、剪枝。 |
+| **反链（Backlinks）** | 列出所有链接到当前文档的位置。 |
+| **标签面板（Tags）** | 聚合 `#tag`，支持 `/` 分层。 |
+| **表格往返（Table round-trip）** | parse → render → parse 后列数与单元格不变的保证；`\|` 转义是 invariant 的一部分。 |
+| **文件变更判定（Change decision）** | OS 通知 → 受影响根/文档的翻译；路径规范化与用户拼写成对出现。 |
+| **图片摄取（Image ingest）** | 任意来源图片 → 规范化字节 + MIME + 安全文件名。 |
+
+## 深化模块（seam 一览）
+
+| 模块 | 位置 | seam 之后是什么 |
+|---|---|---|
+| **命令注册表（Command registry）** | `backend/apps/desktop/src/command_registry/` | id → 强类型命令 → GPUI 动作 → 加速器 → 菜单标签 → 处理器的单一 join；无头 `interpret` 解释器 + `Effect` 应用端。 |
+| **选择器导航（PickerNav）** | `backend/apps/desktop/src/picker.rs` | 命令面板/快速切换器共用的候选数、截断（24）、选中夹取、回绕与激活。 |
+| **工作区转移（Workspace transition）** | `backend/apps/desktop/src/workspace_transitions/` | 意图 → 无头计划 → 完整效果（配置、按根展开、hub、标签页、会话、主题覆写）。 |
+| **文件选择（File selection）** | `backend/crates/search/src/selection.rs` | 编码探测、二进制判定、扩展名策略、`DirKey` 平台 adapter、带 ReDoS 限制的 regex 编译与唯一 walker。 |
+| **拼写检查（Spellcheck seam）** | `backend/crates/spellcheck/src/lib.rs` | 语言路由、CJK 分词、UTF-16→UTF-8 偏移重定基；macOS / English 双 adapter。 |
+| **表格结构（TableStructure）** | `backend/crates/markdown/src/table.rs` | parse、serialize 与 `\|` 转义 invariant；`ast/parse.rs` 与 `transform_table` 是它的调用方。 |
+| **光标感知解析（Caret parse）** | `backend/crates/markdown/src/ast/caret.rs` | 一套语法选项、一个 builder；reveal 是薄 adapter。 |
+| **Markdown → blocks** | `backend/crates/export/src/blocks.rs` | 标题/段落/表格（含对齐）/脚注引用/图片（alt+尺寸）/mermaid 源一次性分类；HTML/Word/PDF 是 adapter。 |
+| **PDF 组合（Document composition）** | `backend/crates/export/src/pdf/document.rs` | printpdf 状态、分页策略、字体使用与放置；`pdf/mod.rs` 只暴露 `export_pdf`。 |
+| **图渲染（Diagram rendering）** | `backend/crates/export/src/render.rs` | mmdc-or-Rust 决策、测试注入与栅格化；`png.rs` 是保存 adapter。 |
+| **脚本分类（Script classification）** | `backend/crates/export/src/script.rs` | 一张字符表同时回答「需要什么字体」与「多宽/可否断行」。 |
+| **字节保真（Codec）** | `backend/crates/fs/src/io.rs`（`codec` 模块） | bytes → Document → bytes：BOM、编码标签等价、行尾、拒绝不可编码重写、原子写。 |
+| **变更通知（Change notification）** | `backend/crates/fs/src/watcher.rs` | OS 事件 → 受影响根/文档决策；FSEvents 与登记拼写是两个 adapter。 |
+| **图片摄取（Image ingest）** | `backend/crates/assets/src/ingest.rs` | 数据 URL 剥离、base64 解码、magic-byte MIME 探测、安全命名；local/data-URI/remote 三 adapter，SSRF 分类可注入测试。 |
+| **持久化集合（PersistedStore）** | `backend/crates/bookmark/src/store.rs` | 配置目录解析、原子写、损坏恢复、序列化、锁与 ID/时间戳；内存 adapter 供测试。 |
+
+## 已知历史 bug → 现在的测试
+
+- ⌘P 无限循环（越界下标）→ `picker::tests::the_command_palette_bug_class_stays_fixed`
+- ⌘B 双重绑定 / `edit.find_replace` 无匹配 → `command_registry::tests::default_accelerators_are_unique_per_scope` 与 `historical_aliases_resolve_to_single_command`
+- 表格竖线未转义导致多列 → `markdown/src/table/tests.rs::escaped_pipe_stays_one_cell_across_parse_render_parse`
+- 搜索搜不到中文 / Windows 目录身份 → `search/src/tests.rs`，且 `search_and_replace_select_the_same_file_set` 保证三入口同一文件集
+- 拼写检查 CJK「仅 macOS」文档失实 → macOS 上 `zh-CN`/`ja` 真实路由到原生 adapter
+- 文件监视对已打开文档失效 → `watcher::tests::prefix_decision_respects_path_boundary`（`/proj` vs `/proj2` 边界）
+- 缺失 i18n key 显示原始 id → `mt_core` i18n 三表对称测试 + 86 个桌面端键补齐（`i18n/desktop.rs`）

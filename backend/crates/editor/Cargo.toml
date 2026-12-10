@@ -1,0 +1,24 @@
+[package]
+name = "mp_editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mt_core = { path = "../core-lib" }
+markdown = { path = "../markdown" }
+fs = { path = "../fs" }
+search = { path = "../search" }
+bookmark = { path = "../bookmark" }
+assets = { path = "../assets" }
+spellcheck = { path = "../spellcheck" }
+mp_vim = { path = "../vim" }
+mp_typeset = { path = "../typeset" }
+ropey = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+proptest.workspace = true

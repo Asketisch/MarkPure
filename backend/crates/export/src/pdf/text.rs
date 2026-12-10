@@ -16,63 +16,16 @@ use printpdf::{IndirectFontRef, Mm, PdfDocumentReference, PdfLayerReference};
 use super::font_file::FontFile;
 use super::fonts::{get_font_paths, pick_cjk_font_paths};
 
-/// 一段连续同脚本的文本。
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Run<'a> {
-    /// 片段文本。
-    pub(crate) text: &'a str,
-    /// 是否必须用 CJK 字体渲染。
-    pub(crate) cjk: bool,
-}
+// Font need, run splitting and their character table live in the deep
+// `script` module behind its narrow seam. Re-exported here so this module's
+// own tests and the PDF adapters keep one classification source.
+#[allow(unused_imports)]
+pub(crate) use crate::script::{needs_cjk_font, split_runs};
 
-/// 判断字符是否必须用 CJK 字体渲染。
-///
-/// 覆盖汉字、假名、谚文、CJK 标点与全角形式，以及扩展区汉字。
-/// 半角 ASCII 与拉丁字母不在此列——拉丁字体能正常显示它们。
-pub(crate) fn needs_cjk_font(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{1100}'..='\u{115F}'   // 谚文字母 jamo
-        | '\u{2E80}'..='\u{A4CF}'  // CJK 部首 / 标点 / 假名 / 汉字
-        | '\u{AC00}'..='\u{D7A3}'  // 谚文音节
-        | '\u{F900}'..='\u{FAFF}'  // CJK 兼容汉字
-        | '\u{FE30}'..='\u{FE4F}'  // CJK 兼容形式
-        | '\u{FF01}'..='\u{FF60}'  // 全角标点与字母
-        | '\u{FFE0}'..='\u{FFE6}'  // 全角符号
-        | '\u{20000}'..='\u{2A6DF}' // CJK 扩展 B
-        | '\u{2A700}'..='\u{2EBEF}' // CJK 扩展 C-F
-        | '\u{2F800}'..='\u{2FA1F}' // CJK 兼容补充
-    )
-}
-
-/// 把一行文本按脚本切段，段内脚本一致。
-pub(crate) fn split_runs(text: &str) -> Vec<Run<'_>> {
-    let mut runs: Vec<Run<'_>> = Vec::new();
-    let mut start = 0usize;
-    let mut current: Option<bool> = None;
-
-    for (idx, ch) in text.char_indices() {
-        let is_cjk = needs_cjk_font(ch);
-        match current {
-            Some(prev) if prev == is_cjk => {}
-            Some(prev) => {
-                runs.push(Run {
-                    text: &text[start..idx],
-                    cjk: prev,
-                });
-                start = idx;
-                current = Some(is_cjk);
-            }
-            None => current = Some(is_cjk),
-        }
-    }
-    if let Some(is_cjk) = current {
-        runs.push(Run {
-            text: &text[start..],
-            cjk: is_cjk,
-        });
-    }
-    runs
+/// True when `text` contains a character needing the CJK font. The probe is
+/// owned by the seam; callers no longer scan characters themselves.
+pub(crate) fn needs_cjk_document(text: &str) -> bool {
+    crate::script::any_cjk(text)
 }
 
 /// 一个已加载的字体：printpdf 引用 + 度量。
@@ -96,14 +49,15 @@ pub(crate) struct FontSet {
 impl FontSet {
     /// 从平台字体路径加载全部字体。
     ///
-    /// `needs_cjk` 为真时才加载 CJK 字体——绝大多数文档没有中文，
+    /// `text` 是整篇文档：是否需要 CJK 字体由 `script` seam 自行判定，
+    /// 调用方不再做文档级的字体探针。绝大多数文档没有中文，
     /// 不必为一个用不上的字体付出解析与嵌入的代价。
-    pub(crate) fn load(doc: &mut PdfDocumentReference, needs_cjk: bool) -> Result<Self, String> {
+    pub(crate) fn load(doc: &mut PdfDocumentReference, text: &str) -> Result<Self, String> {
         let (regular_path, bold_path) = get_font_paths()?;
         let regular = load_font(doc, &regular_path)?;
         let bold = load_font(doc, &bold_path)?;
 
-        let (cjk_regular, cjk_bold) = if needs_cjk {
+        let (cjk_regular, cjk_bold) = if needs_cjk_document(text) {
             match pick_cjk_font_paths() {
                 Some((cjk_regular_path, cjk_bold_path)) => {
                     let regular = load_font(doc, &cjk_regular_path).ok();

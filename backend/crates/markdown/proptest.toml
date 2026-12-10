@@ -1,0 +1,7 @@
+# proptest 全局配置：用例数与失败持久化。
+# 失败输入追加到各 crate 的 proptest-regressions/*.txt 并入库——
+# 回归输入永久重放，修过的 bug 不会以同一输入再犯。
+[global]
+cases = 256
+max_shrink_time = 2000
+max_shrink_iters = 8192

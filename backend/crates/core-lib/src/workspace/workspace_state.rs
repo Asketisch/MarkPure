@@ -81,12 +81,11 @@ impl WorkspaceState {
         // 若原面板嵌在某个容器里，把该容器的 children 中
         // 指向原面板的槽位改指新容器；否则新容器成为根。
         if let Some(gp_id) = old_parent_id {
-            if let Some(gp) = self.panes.get_mut(&gp_id) {
-                if let Some(children) = gp.children.as_mut() {
-                    if let Some(slot) = children.iter_mut().find(|c| *c == pane_id) {
-                        *slot = container_id;
-                    }
-                }
+            if let Some(gp) = self.panes.get_mut(&gp_id)
+                && let Some(children) = gp.children.as_mut()
+                && let Some(slot) = children.iter_mut().find(|c| *c == pane_id)
+            {
+                *slot = container_id;
             }
         } else {
             self.root_pane_id = container_id;

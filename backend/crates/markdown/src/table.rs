@@ -1,6 +1,8 @@
-//! Markdown 表格转换与操作
+//! Markdown 表格的唯一 seam。
 //!
-//! 提供解析、转换和渲染 Markdown 表格的功能。
+//! 解析、序列化与 `\|` 转义不变量全部由本模块拥有：单元格字面量里
+//! 的 `|` 序列化为 `\|`，解析时还原。AST 读取器消费同一份结构，
+//! `transform_table` 只是「解析 → 操作 → 渲染」三层薄调用。
 
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +16,6 @@ pub enum CellAlign {
     #[default]
     None,
 }
-
 
 impl From<char> for CellAlign {
     fn from(c: char) -> Self {
@@ -44,7 +45,7 @@ pub struct TableStructure {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub alignments: Vec<CellAlign>,
-    pub header_line: usize,  // 表头行的行号
+    pub header_line: usize,   // 表头行的行号
     pub delimiter_line: usize, // 分隔行的行号
 }
 
@@ -55,6 +56,81 @@ impl TableStructure {
 
     pub fn num_rows(&self) -> usize {
         self.rows.len()
+    }
+
+    /// 所有表格操作都在这里完成：到这一步结构已经规范，操作实现
+    /// 只关心结构本身，不再触碰 Markdown 文本。
+    pub fn apply(&mut self, op: &TableOpType) -> bool {
+        // 纵深防御：任何路径上到达这里都保证 alignments 与列数一致，
+        // 这样各操作对 `alignments` 的取下标都不会越界。
+        let cols = self.num_cols();
+        self.alignments.resize_with(cols, || CellAlign::None);
+
+        match op {
+            TableOpType::InsertRowBefore { row_idx } => {
+                let idx = (*row_idx).min(self.rows.len());
+                self.rows.insert(idx, vec![String::new(); self.num_cols()]);
+            }
+            TableOpType::InsertRowAfter { row_idx } => {
+                let idx = (*row_idx + 1).min(self.rows.len());
+                self.rows.insert(idx, vec![String::new(); self.num_cols()]);
+            }
+            TableOpType::DeleteRow { row_idx } => {
+                if *row_idx < self.rows.len() {
+                    self.rows.remove(*row_idx);
+                }
+            }
+            TableOpType::InsertColumnBefore { col_idx } => {
+                let idx = (*col_idx).min(self.num_cols());
+                self.headers.insert(idx, String::new());
+                for row in &mut self.rows {
+                    row.insert(idx, String::new());
+                }
+                self.alignments.insert(idx, CellAlign::None);
+            }
+            TableOpType::InsertColumnAfter { col_idx } => {
+                let idx = (*col_idx + 1).min(self.num_cols());
+                self.headers.insert(idx, String::new());
+                for row in &mut self.rows {
+                    row.insert(idx, String::new());
+                }
+                self.alignments.insert(idx, CellAlign::None);
+            }
+            TableOpType::DeleteColumn { col_idx } => {
+                if *col_idx < self.num_cols() {
+                    self.headers.remove(*col_idx);
+                    for row in &mut self.rows {
+                        row.remove(*col_idx);
+                    }
+                    self.alignments.remove(*col_idx);
+                }
+            }
+            TableOpType::MoveRow { from, to } => {
+                if *from < self.rows.len() && *to < self.rows.len() && *from != *to {
+                    let row = self.rows.remove(*from);
+                    self.rows.insert(*to, row);
+                }
+            }
+            TableOpType::MoveColumn { from, to } => {
+                if *from < self.num_cols() && *to < self.num_cols() && *from != *to {
+                    let header = self.headers.remove(*from);
+                    self.headers.insert(*to, header);
+                    for row in &mut self.rows {
+                        let cell = row.remove(*from);
+                        row.insert(*to, cell);
+                    }
+                    let align = self.alignments.remove(*from);
+                    self.alignments.insert(*to, align);
+                }
+            }
+            TableOpType::FormatAlign { col_idx, align } => {
+                if *col_idx < self.num_cols() {
+                    self.alignments[*col_idx] = *align;
+                }
+            }
+            TableOpType::DeleteTable => return false,
+        }
+        true
     }
 }
 
@@ -74,6 +150,74 @@ pub enum TableOpType {
     DeleteTable,
 }
 
+/// 把单元格字面量转义为表格源码。反斜杠与竖线成对处理，
+/// 保证 parse(render(cell)) == cell。
+fn escape_cell(cell: &str) -> String {
+    cell.replace('\\', "\\\\").replace('|', "\\|")
+}
+
+/// 把表格源码里的单元格还原为字面量。只有 `\\` 与 `\|` 是转义，
+/// 其它反斜杠原样保留。
+fn unescape_cell(cell: &str) -> String {
+    let mut out = String::with_capacity(cell.len());
+    let mut chars = cell.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some(next @ ('\\' | '|')) => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 切分单行表格为单元格。转义的 `\|` 与 `\\` 不会切成新列。
+pub(crate) fn split_table_row(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('|') {
+        return None;
+    }
+
+    let mut cells: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut ended_with_delimiter = false;
+    let mut chars = trimmed[1..].chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                current.push('\\');
+                if matches!(chars.peek(), Some('|' | '\\')) {
+                    current.push(chars.next().unwrap());
+                }
+            }
+            '|' => {
+                cells.push(current.clone());
+                current.clear();
+                ended_with_delimiter = true;
+            }
+            _ => {
+                current.push(ch);
+                ended_with_delimiter = false;
+            }
+        }
+    }
+    if !ended_with_delimiter {
+        cells.push(current);
+    }
+
+    if cells.is_empty() {
+        return None;
+    }
+    Some(cells.into_iter().map(|c| unescape_cell(c.trim())).collect())
+}
+
 /// 把 Markdown 表格解析为结构化表示
 pub fn parse_table(table_md: &str) -> Option<TableStructure> {
     let lines: Vec<&str> = table_md.lines().collect();
@@ -81,24 +225,23 @@ pub fn parse_table(table_md: &str) -> Option<TableStructure> {
         return None;
     }
 
-    // 解析表头行
-    let headers = parse_table_row(lines[0])?;
+    let headers = split_table_row(lines[0])?;
     let num_cols = headers.len();
 
     // 查找分隔行（只包含 -、:、|）。GFM 表格**必须**有分隔行——
     // 没有它，这段文本只是带 `|` 的普通行，不是表格。若把缺分隔行
-    // 的文本当表格解析，`alignments` 会是空 Vec，后续的
-    // FormatAlign / DeleteColumn / MoveColumn / InsertColumn 都会
-    // 对空 Vec 取下标而 panic（这些入口均可经 IPC 触达）。
+    // 的文本当表格解析，alignments 会是空 Vec，后续的列操作
+    // 都会对空 Vec 取下标而 panic（这些入口均可经 IPC 触达）。
     let mut delimiter_line = 1;
     let mut alignments: Vec<CellAlign> = Vec::new();
     let mut found_delimiter = false;
 
     for (i, line) in lines.iter().enumerate().skip(1) {
         let trimmed = line.trim();
-        if trimmed.starts_with('|') && trimmed.chars().all(|c| c == '|' || c == ' ' || c == '-' || c == ':') {
+        if trimmed.starts_with('|')
+            && trimmed.chars().all(|c| c == '|' || c == ' ' || c == '-' || c == ':')
+        {
             delimiter_line = i;
-            // 从分隔行解析对齐方式
             alignments = parse_delimiter_row(trimmed, num_cols);
             found_delimiter = true;
             break;
@@ -108,11 +251,9 @@ pub fn parse_table(table_md: &str) -> Option<TableStructure> {
         return None;
     }
 
-    // 解析数据行
     let mut rows: Vec<Vec<String>> = Vec::new();
     for line in lines.iter().skip(delimiter_line + 1) {
-        if let Some(cells) = parse_table_row(line) {
-            // 补齐或截断以匹配列数
+        if let Some(cells) = split_table_row(line) {
             let mut row = cells;
             while row.len() < num_cols {
                 row.push(String::new());
@@ -131,47 +272,14 @@ pub fn parse_table(table_md: &str) -> Option<TableStructure> {
     })
 }
 
-/// 把单行表格解析为单元格
-fn parse_table_row(line: &str) -> Option<Vec<String>> {
-    let trimmed = line.trim();
-    if !trimmed.starts_with('|') {
-        return None;
-    }
-
-    let cells: Vec<String> = trimmed
-        .trim_start_matches('|')
-        .trim_end_matches('|')
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect();
-
-    if cells.is_empty() {
-        return None;
-    }
-
-    Some(cells)
-}
-
 /// 解析分隔行（例如 |---|:---|---:|）以提取对齐方式
 fn parse_delimiter_row(line: &str, num_cols: usize) -> Vec<CellAlign> {
-    let cells: Vec<&str> = line
-        .trim_start_matches('|')
-        .trim_end_matches('|')
-        .split('|')
-        .collect();
-
+    let cells = split_table_row(line).unwrap_or_default();
     let mut alignments: Vec<CellAlign> = Vec::new();
     for cell in cells {
-        let trimmed = cell.trim();
-        if trimmed.is_empty() {
-            alignments.push(CellAlign::None);
-            continue;
-        }
-
-        let first = trimmed.chars().next().unwrap_or('-');
-        let last = trimmed.chars().last().unwrap_or('-');
-
-        let align = if first == ':' && last == ':' {
+        let first = cell.chars().next().unwrap_or('-');
+        let last = cell.chars().last().unwrap_or('-');
+        alignments.push(if first == ':' && last == ':' {
             CellAlign::Center
         } else if first == ':' {
             CellAlign::Left
@@ -179,29 +287,25 @@ fn parse_delimiter_row(line: &str, num_cols: usize) -> Vec<CellAlign> {
             CellAlign::Right
         } else {
             CellAlign::None
-        };
-        alignments.push(align);
+        });
     }
 
-    // 确保对齐方式数量与列数一致
     while alignments.len() < num_cols {
         alignments.push(CellAlign::None);
     }
     alignments.truncate(num_cols);
-
     alignments
 }
 
-/// 把表格结构渲染回 Markdown
+fn render_row(cells: &[String]) -> String {
+    let rendered: Vec<String> = cells.iter().map(|c| escape_cell(c)).collect();
+    format!("| {} |\n", rendered.join(" | "))
+}
+
+/// 把表格结构渲染回 Markdown。序列化是解析的逆运算。
 pub fn render_table(table: &TableStructure) -> String {
-    let mut output = String::new();
+    let mut output = render_row(&table.headers);
 
-    // 渲染表头
-    output.push_str("| ");
-    output.push_str(&table.headers.join(" | "));
-    output.push_str(" |\n");
-
-    // 按对齐方式渲染分隔行
     output.push('|');
     for (i, align) in table.alignments.iter().enumerate() {
         let fill = "-".repeat(3.max(table.headers.get(i).map(|h| h.len()).unwrap_or(3)));
@@ -214,95 +318,36 @@ pub fn render_table(table: &TableStructure) -> String {
     }
     output.push('\n');
 
-    // 渲染数据行
     for row in &table.rows {
-        output.push_str("| ");
-        output.push_str(&row.join(" | "));
-        output.push_str(" |\n");
+        output.push_str(&render_row(row));
     }
 
     output.trim_end_matches('\n').to_string()
 }
 
-/// 对表格应用操作并返回新的 Markdown
+/// 对表格应用操作并返回新的 Markdown。薄调用方：结构操作与序列化
+/// 都由 seam 拥有。
 pub fn transform_table(table_md: &str, op: &TableOpType) -> Option<String> {
     let mut table = parse_table(table_md)?;
+    if !table.apply(op) {
+        return None;
+    }
+    Some(render_table(&table))
+}
 
-    // 纵深防御：任何路径上到达这里都保证 alignments 与列数一致，
-    // 这样各操作对 `table.alignments` 的取下标都不会越界。
-    let cols = table.num_cols();
-    table.alignments.resize_with(cols, || CellAlign::None);
-
-    match op {
-        TableOpType::InsertRowBefore { row_idx } => {
-            let idx = (*row_idx).min(table.rows.len());
-            let empty_row: Vec<String> = vec![String::new(); table.num_cols()];
-            table.rows.insert(idx, empty_row);
+/// AST 读取器消费的结构接口：把事件流给出的对齐与源码文本归一为
+/// (规范对齐, 列数)。缺分隔行 / 非标准表格时退回事件流的对齐。
+pub fn canonical_shape(source: &str, fallback: Vec<CellAlign>) -> (Vec<CellAlign>, usize) {
+    match parse_table(source) {
+        Some(table) => {
+            let cols = table.num_cols();
+            (table.alignments, cols)
         }
-        TableOpType::InsertRowAfter { row_idx } => {
-            let idx = (*row_idx + 1).min(table.rows.len());
-            let empty_row: Vec<String> = vec![String::new(); table.num_cols()];
-            table.rows.insert(idx, empty_row);
-        }
-        TableOpType::DeleteRow { row_idx } => {
-            if *row_idx < table.rows.len() {
-                table.rows.remove(*row_idx);
-            }
-        }
-        TableOpType::InsertColumnBefore { col_idx } => {
-            let idx = (*col_idx).min(table.num_cols());
-            table.headers.insert(idx, String::new());
-            for row in &mut table.rows {
-                row.insert(idx, String::new());
-            }
-            table.alignments.insert(idx, CellAlign::None);
-        }
-        TableOpType::InsertColumnAfter { col_idx } => {
-            let idx = (*col_idx + 1).min(table.num_cols());
-            table.headers.insert(idx, String::new());
-            for row in &mut table.rows {
-                row.insert(idx, String::new());
-            }
-            table.alignments.insert(idx, CellAlign::None);
-        }
-        TableOpType::DeleteColumn { col_idx } => {
-            if *col_idx < table.num_cols() {
-                table.headers.remove(*col_idx);
-                for row in &mut table.rows {
-                    row.remove(*col_idx);
-                }
-                table.alignments.remove(*col_idx);
-            }
-        }
-        TableOpType::MoveRow { from, to } => {
-            if *from < table.rows.len() && *to < table.rows.len() && *from != *to {
-                let row = table.rows.remove(*from);
-                table.rows.insert(*to, row);
-            }
-        }
-        TableOpType::MoveColumn { from, to } => {
-            if *from < table.num_cols() && *to < table.num_cols() && *from != *to {
-                let header = table.headers.remove(*from);
-                table.headers.insert(*to, header);
-                for row in &mut table.rows {
-                    let cell = row.remove(*from);
-                    row.insert(*to, cell);
-                }
-                let align = table.alignments.remove(*from);
-                table.alignments.insert(*to, align);
-            }
-        }
-        TableOpType::FormatAlign { col_idx, align } => {
-            if *col_idx < table.num_cols() {
-                table.alignments[*col_idx] = *align;
-            }
-        }
-        TableOpType::DeleteTable => {
-            return None;
+        None => {
+            let cols = fallback.len();
+            (fallback, cols)
         }
     }
-
-    Some(render_table(&table))
 }
 
 /// 校验表格 Markdown 语法
@@ -318,11 +363,8 @@ pub fn find_tables(content: &str) -> Vec<(usize, String)> {
 
     while i < lines.len() {
         if lines[i].trim().starts_with('|') {
-            // 可能是表格起点，收集所有表格行
             let table_start = i;
             let mut table_end = i;
-
-            // 确定表格范围（以 | 开头的连续行）
             while table_end < lines.len() && lines[table_end].trim().starts_with('|') {
                 table_end += 1;
             }
@@ -331,7 +373,6 @@ pub fn find_tables(content: &str) -> Vec<(usize, String)> {
             if validate_table(&table_content) {
                 tables.push((table_start, table_content));
             }
-
             i = table_end;
         } else {
             i += 1;
@@ -342,102 +383,4 @@ pub fn find_tables(content: &str) -> Vec<(usize, String)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_simple_table() {
-        let md = r#"| Header 1 | Header 2 |
-|----------|----------|
-| Cell 1   | Cell 2   |
-| Cell 3   | Cell 4   |"#;
-
-        let table = parse_table(md).unwrap();
-        assert_eq!(table.num_cols(), 2);
-        assert_eq!(table.num_rows(), 2);
-        assert_eq!(table.headers[0], "Header 1");
-    }
-
-    #[test]
-    fn test_parse_table_with_alignment() {
-        let md = r#"| Left | Center | Right |
-|:-----|:------:|------:|
-| L    | C      | R     |"#;
-
-        let table = parse_table(md).unwrap();
-        assert_eq!(table.alignments[0], CellAlign::Left);
-        assert_eq!(table.alignments[1], CellAlign::Center);
-        assert_eq!(table.alignments[2], CellAlign::Right);
-    }
-
-    #[test]
-    fn test_insert_row() {
-        let md = r#"| A | B |
-|---|---|
-| 1 | 2 |"#;
-
-        let op = TableOpType::InsertRowAfter { row_idx: 0 };
-        let result = transform_table(md, &op).unwrap();
-
-        // 仅验证行数变多（应有 3 行：表头 + 2 行数据）
-        let lines: Vec<&str> = result.lines().collect();
-        assert!(lines.len() >= 4); // 表头 + 分隔行 + 原行 + 新行
-    }
-
-    #[test]
-    fn test_insert_column() {
-        let md = r#"| A | B |
-|---|---|
-| 1 | 2 |"#;
-
-        let op = TableOpType::InsertColumnAfter { col_idx: 0 };
-        let result = transform_table(md, &op).unwrap();
-
-        // 验证结果现在有 3 列
-        assert!(result.contains("| A |"));
-        assert!(result.contains("| 1 |"));
-    }
-
-    #[test]
-    fn test_delete_column() {
-        let md = r#"| A | B | C |
-|---|---|---|
-| 1 | 2 | 3 |"#;
-
-        let op = TableOpType::DeleteColumn { col_idx: 1 };
-        let result = transform_table(md, &op).unwrap();
-
-        assert!(result.contains("| A | C |"));
-    }
-
-    #[test]
-    fn test_format_alignment() {
-        let md = r#"| A | B |
-|---|---|
-| 1 | 2 |"#;
-
-        let op = TableOpType::FormatAlign { col_idx: 0, align: CellAlign::Center };
-        let result = transform_table(md, &op).unwrap();
-
-        assert!(result.contains(":---:"));
-    }
-
-    #[test]
-    fn test_parse_requires_delimiter_row() {
-        // 缺分隔行的「表格」不是 GFM 表格——必须拒绝解析，
-        // 否则空 alignments 会让列操作 panic。
-        let md = "| A | B |\n| 1 | 2 |";
-        assert!(parse_table(md).is_none());
-        assert!(!validate_table(md));
-    }
-
-    #[test]
-    fn test_transform_without_delimiter_is_none_not_panic() {
-        let md = "| A | B |\n| 1 | 2 |";
-        // 这些操作在旧实现里会对空 alignments Vec 取下标而 panic
-        assert!(transform_table(md, &TableOpType::FormatAlign { col_idx: 0, align: CellAlign::Center }).is_none());
-        assert!(transform_table(md, &TableOpType::DeleteColumn { col_idx: 0 }).is_none());
-        assert!(transform_table(md, &TableOpType::MoveColumn { from: 0, to: 1 }).is_none());
-        assert!(transform_table(md, &TableOpType::InsertColumnAfter { col_idx: 0 }).is_none());
-    }
-}
+mod tests;

@@ -22,6 +22,7 @@ pub struct FoldRange {
 }
 
 /// 标题扫描期间的内部跟踪结构
+#[allow(dead_code)]
 struct HeadingInfo {
     level: u8,
     start_pos: usize,

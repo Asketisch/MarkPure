@@ -12,7 +12,7 @@ set -e
 # 由发布流程 tar.gz 后附到 GitHub Release。本脚本只做拷贝与组织，
 # 平台无关，可在任意 unix 上演练。
 #
-# 运行时依赖系统 webkit2gtk-4.1（README.txt 里有各发行版安装命令）。
+# 纯 Rust GPUI + wgpu 原生 GPU 渲染（不依赖 webkit2gtk / WebView）。
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="MarkPure"
@@ -70,17 +70,15 @@ MarkPure - A WYSIWYG Markdown editor
 
 系统依赖
 --------
-本应用通过系统 WebView（webkit2gtk 4.1）渲染界面，各主流发行版
-安装方式：
+本应用使用纯 Rust GPUI + wgpu 原生 GPU 渲染界面（无需 WebView / webkit2gtk），
+运行需要桌面环境提供 Vulkan / Wayland / X11 与 fontconfig/xkbcommon：
 
   Debian / Ubuntu 22.04+：
-    sudo apt install libwebkit2gtk-4.1-0
+    sudo apt install libfontconfig1 libxkbcommon0 libxkbcommon-x11-0 libvulkan1
   Fedora 36+：
-    sudo dnf install webkit2gtk4.1
+    sudo dnf install fontconfig libxkbcommon libxkbcommon-x11 vulkan-loader
   Arch：
-    sudo pacman -S webkit2gtk-4.1
-
-（仅构建源码时才需要对应的 -dev / -devel 包；运行只需上面的运行库。）
+    sudo pacman -S fontconfig libxkbcommon libxkbcommon-x11 vulkan-icd-loader
 
 可选：加入应用菜单
 ------------------

@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+mod desktop;
 mod en;
+mod extra;
 mod ja;
 mod zh_cn;
 
@@ -72,10 +74,71 @@ impl Locale {
 /// 由 `get_translations` 中的缓存初始化器调用，通常不直接调用。
 pub fn get_all_locales() -> Vec<Locale> {
     vec![
-        Locale::new("en", "English").with_translations(en::ENTRIES),
-        Locale::new("zh-CN", "简体中文").with_translations(zh_cn::ENTRIES),
-        Locale::new("ja", "日本語").with_translations(ja::ENTRIES),
+        Locale::new("en", "English")
+            .with_translations(en::ENTRIES)
+            .with_translations(extra::EN_EXTRA)
+            .with_translations(desktop::DESKTOP_EN),
+        Locale::new("zh-CN", "简体中文")
+            .with_translations(zh_cn::ENTRIES)
+            .with_translations(extra::ZH_CN_EXTRA)
+            .with_translations(desktop::DESKTOP_ZH_CN),
+        Locale::new("ja", "日本語")
+            .with_translations(ja::ENTRIES)
+            .with_translations(extra::JA_EXTRA)
+            .with_translations(desktop::DESKTOP_JA),
     ]
+}
+
+/// 将任意操作系统语言字符串规范化为受支持的语言代码（`zh-CN` / `ja` / `en`）。
+pub fn normalize_locale(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("zh") {
+        "zh-CN"
+    } else if lower.starts_with("ja") {
+        "ja"
+    } else {
+        "en"
+    }
+}
+
+/// 自动探测当前操作系统界面语言（优先环境变量，macOS 回退至 `AppleLanguages`）。
+pub fn detect_system_locale() -> &'static str {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("c") && !trimmed.starts_with("POSIX") {
+                let first = trimmed.split(':').next().unwrap_or(trimmed);
+                let norm = normalize_locale(first);
+                if norm != "en" || first.to_ascii_lowercase().starts_with("en") {
+                    return norm;
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            && out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                for line in stdout.lines() {
+                    let s = line.trim().trim_matches(|c| c == '"' || c == ',' || c == '(' || c == ')');
+                    if !s.is_empty() {
+                        return normalize_locale(s);
+                    }
+                }
+            }
+    }
+    "en"
+}
+
+/// 解析最终生效的语言代码：若配置未指定则自动跟随系统语言。
+pub fn resolve_locale(configured: Option<&str>) -> &'static str {
+    match configured {
+        Some(code) if !code.trim().is_empty() => normalize_locale(code),
+        _ => detect_system_locale(),
+    }
 }
 
 /// 返回可用的语言环境代码及人类可读的名称。

@@ -1,5 +1,3 @@
-use chardetng::EncodingDetector;
-use encoding_rs::Encoding;
 use mt_core::document::{Document, Encoding as DocEncoding, LineEnding};
 use mt_core::error::{Error, Result};
 use std::path::{Path, PathBuf};
@@ -57,150 +55,149 @@ pub fn validate_file_name(name: &str) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// 读取文件并自动检测编码
+/// 深模块：`bytes ↔ Document` 的双向转换。
+///
+/// seam 只有三个入口：`decode`（字节→文档）、`encode`（文档→字节）、
+/// `detect_format`（纯字节→存储格式）。藏在 seam 之后的实现：
+/// chardetng/encoding_rs 编码探测、BOM 剥离与还原、编码标签等价映射、
+/// 行尾（统一交给 `Document` 的单一实现）、以及无法编码时的拒绝。
+/// 同步/异步磁盘适配器只做 I/O，字节转换一律经过这里。
+mod codec {
+    use super::*;
+    use chardetng::EncodingDetector;
+    use encoding_rs::Encoding;
+
+    /// 字节 → 文档：探测编码与 BOM，行尾与 LF 归一化交给 `Document`
+    /// 的单一实现（`from_content` 内部调用 `LineEnding::detect`）。
+    pub(super) fn decode(raw: &[u8], path: Option<PathBuf>) -> Result<Document> {
+        let (text, encoding) = detect_and_decode(raw)?;
+        Ok(Document::from_content(&text, path, encoding))
+    }
+
+    /// 文档 → 字节：BOM 还原、非 UTF-8 重编码、无法表示的字符直接拒绝。
+    /// 行尾由 `Document::text()` 按自身风格还原，此处不重复处理。
+    pub(super) fn encode(document: &Document) -> Result<Vec<u8>> {
+        let content = document.text();
+        let encoding = document.encoding();
+        if encoding.is_utf8() {
+            if encoding == DocEncoding::Utf8Bom {
+                let mut bytes = Vec::with_capacity(UTF8_BOM.len() + content.len());
+                bytes.extend_from_slice(&UTF8_BOM);
+                bytes.extend_from_slice(content.as_bytes());
+                Ok(bytes)
+            } else {
+                Ok(content.into_bytes())
+            }
+        } else {
+            let label = encoding.label();
+            let enc = Encoding::for_label(label.as_bytes())
+                .ok_or_else(|| Error::Encoding(format!("Unknown encoding: {label}")))?;
+            let (encoded, _used, had_errors) = enc.encode(&content);
+            if had_errors {
+                return Err(Error::Encoding(format!(
+                    "Document contains characters that {label} cannot represent; saving would lose content — save as UTF-8 instead",
+                )));
+            }
+            Ok(encoded.into_owned())
+        }
+    }
+
+    /// 纯字节 → 存储格式：复用 `decode`，不再重复探测行尾。
+    pub(super) fn detect_format(raw: &[u8]) -> FileFormat {
+        match decode(raw, None) {
+            Ok(doc) => FileFormat {
+                encoding: doc.encoding(),
+                line_ending: doc.line_ending(),
+            },
+            // `decode` 的编码解码不会产生错误；保留兜底以维持旧语义。
+            Err(_) => FileFormat::default(),
+        }
+    }
+
+    /// 编码探测 + BOM 剥离/标记。`encoding_rs::decode` 会自动剥掉前导
+    /// BOM，但写回时需要知道它是否存在，因此从**原始字节**判断。
+    fn detect_and_decode(raw: &[u8]) -> Result<(String, DocEncoding)> {
+        let mut detector = EncodingDetector::new();
+        detector.feed(raw, true);
+        let encoding = detector.guess(None, true);
+        let (text, _used, _err) = encoding.decode(raw);
+        let mut text = text.into_owned();
+        let mut doc_encoding = encoding_to_doc(encoding);
+
+        // 少数编码的 `decode` 不会剥 BOM，手动兜底。
+        if text.starts_with('\u{feff}') {
+            text = text[3..].to_string();
+        }
+        if raw.starts_with(&UTF8_BOM) && doc_encoding == DocEncoding::Utf8 {
+            doc_encoding = DocEncoding::Utf8Bom;
+        }
+
+        Ok((text, doc_encoding))
+    }
+
+    /// 编码标签等价映射：只映射**完全等价**的编码。EUC-JP 与 Shift_JIS、
+    /// EUC-TW 与 Big5 并不等价——混为一谈会让文件保存后变成乱码。
+    /// 其余编码走 `Other`，由 `encoding_rs` 按原始名称写回。
+    fn encoding_to_doc(enc: &'static Encoding) -> DocEncoding {
+        match enc.name() {
+            "UTF-8" => DocEncoding::Utf8,
+            "GBK" => DocEncoding::Gbk,
+            "Shift_JIS" => DocEncoding::ShiftJis,
+            "Big5" => DocEncoding::Big5,
+            other => DocEncoding::Other(other.to_string()),
+        }
+    }
+}
+
+/// 同步读取文件并自动检测编码与行尾。
+pub fn read_file_sync(path: &Path) -> Result<Document> {
+    let raw = std::fs::read(path).map_err(Error::Io)?;
+    codec::decode(&raw, Some(path.to_path_buf()))
+}
+
+/// 读取文件并自动检测编码（异步磁盘适配器）。
 pub async fn read_file(path: &Path) -> Result<Document> {
     let mut file = tokio::fs::File::open(path).await.map_err(Error::Io)?;
-    let mut raw_bytes = Vec::new();
-    file.read_to_end(&mut raw_bytes)
-        .await
-        .map_err(Error::Io)?;
-
-    let (text, encoding) = detect_and_decode(&raw_bytes)?;
-    let path_buf = path.to_path_buf();
-    let line_ending = LineEnding::detect(&text);
-    Ok(Document::from_content_with_format(
-        &text,
-        Some(path_buf),
-        encoding,
-        line_ending,
-    ))
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).await.map_err(Error::Io)?;
+    codec::decode(&raw, Some(path.to_path_buf()))
 }
 
 /// 探测已存在文件的存储格式（编码 + 行尾）。
 ///
-/// 文件不存在或读不出来时返回 `None`——调用方据此回退到默认格式
-/// （UTF-8 + LF），而不是把"读不到"当成错误：保存一个新文件时
-/// 目标路径本来就不存在。
-///
-/// 这里读**整个**文件而不是只读头部：编码特征（GBK / Big5 /
-/// Shift_JIS 的多字节序列）可能出现在文件的任意位置，只读前缀会
-/// 把后面的中文误判成 UTF-8。代价是保存时多读一次文件——与打开
-/// 该文件的代价同量级，而保存是低频操作。
+/// 文件不存在或读不出来时返回 `None`——调用方据此回退到默认格式，
+/// 而不是把"读不到"当成错误：保存一个新文件时目标本来就不存在。
+/// 这里读**整个**文件而非头部，避免多字节序列出现在文件后半时误判。
 pub async fn detect_format(path: &Path) -> Option<FileFormat> {
     let raw = tokio::fs::read(path).await.ok()?;
-    Some(detect_format_from_bytes(&raw))
+    Some(codec::detect_format(&raw))
 }
 
-/// 从原始字节探测存储格式（同步版本，供测试与纯函数调用）。
+/// 从原始字节探测存储格式（纯函数）。
 pub fn detect_format_from_bytes(raw: &[u8]) -> FileFormat {
-    let (text, encoding) = detect_and_decode(raw).unwrap_or_else(|_| {
-        // 解码失败（理论上不会发生——`decode` 总是给出替换字符而非错误）
-        // 时退回到纯 ASCII 假设。
-        (
-            String::from_utf8_lossy(raw).into_owned(),
-            DocEncoding::Utf8,
-        )
-    });
-    let line_ending = LineEnding::detect(&text);
-    FileFormat {
-        encoding,
-        line_ending,
-    }
+    codec::detect_format(raw)
 }
 
-/// 将文档写入文件
+/// 将文档同步写入文件（原子写并保留原编码与行尾）。
+pub fn write_file_sync(document: &Document, path: &Path) -> Result<()> {
+    let bytes = codec::encode(document)?;
+    mt_core::atomic::atomic_write_bytes(path, &bytes).map_err(Error::Io)
+}
+
+/// 将文档写入文件（异步适配器，转换仍走同一 seam）。
 pub async fn write_file(document: &Document, path: &Path) -> Result<()> {
-    let content = document.text();
-    let encoding = document.encoding();
-
-    let encoded: Vec<u8> = if encoding.is_utf8() {
-        let mut bytes = content.as_bytes().to_vec();
-        if encoding == DocEncoding::Utf8Bom {
-            // 带 BOM 的文件必须把 BOM 写回去，否则保存一次就永久
-            // 丢掉 BOM（某些 Windows 工具靠 BOM 判断编码）。
-            let mut with_bom = Vec::with_capacity(UTF8_BOM.len() + bytes.len());
-            with_bom.extend_from_slice(&UTF8_BOM);
-            with_bom.append(&mut bytes);
-            with_bom
-        } else {
-            bytes
-        }
-    } else {
-        let encoding_label = encoding.label();
-        let enc = Encoding::for_label(encoding_label.as_bytes())
-            .ok_or_else(|| Error::Encoding(format!("Unknown encoding: {}", encoding_label)))?;
-        let (encoded, _encoding_used, had_errors) = enc.encode(&content);
-        // 目标编码表示不了的字符（如 GBK 文档中的 emoji / 生僻字）
-        // 会被默认替换为 `?`——静默写入等于丢数据。宁可让保存失败，
-        // 由用户改用 UTF-8 保存，也不在磁盘上留下残缺文档。
-        if had_errors {
-            return Err(Error::Encoding(format!(
-                "Document contains characters that {encoding_label} cannot represent; saving would lose content — save as UTF-8 instead",
-            )));
-        }
-        encoded.into_owned()
-    };
-
-    // 原子写：`tokio::fs::write` 先截断再写，中途失败/断电会把
-    // 用户文档截成半截。临时文件 + rename 与 tabs/config 的保存
-    // 策略一致。编码产物是原始字节，用字节版本。
-    mt_core::atomic::atomic_write_bytes(path, &encoded).map_err(Error::Io)
-}
-
-/// 检测编码并将字节解码为字符串
-///
-/// 返回解码后的文本与项目内部的编码标记。UTF-8 BOM 会从文本里
-/// 去掉，但编码标记为 `Utf8Bom`——写回时需要还原 BOM。
-fn detect_and_decode(raw: &[u8]) -> Result<(String, DocEncoding)> {
-    let mut detector = EncodingDetector::new();
-    detector.feed(raw, true);
-    let encoding = detector.guess(None, true);
-
-    // `encoding_rs::decode()` 会自动剥掉前导 BOM，但我们要知道
-    // BOM 是否存在（写回时需要还原），因此从**原始字节**判断。
-    let (text, _encoding_used, _had_errors) = encoding.decode(raw);
-    let mut text = text.into_owned();
-    let mut doc_encoding = encoding_to_doc(encoding);
-
-    // 少数情况下 `decode` 不会剥（如非 UTF-8/UTF-16 编码），手动兜底。
-    if text.starts_with('\u{feff}') {
-        text = text[3..].to_string();
-    }
-    if raw.starts_with(&UTF8_BOM) && doc_encoding == DocEncoding::Utf8 {
-        doc_encoding = DocEncoding::Utf8Bom;
-    }
-
-    Ok((text, doc_encoding))
-}
-
-/// 将 encoding_rs 的编码转换为项目内部的 DocEncoding
-///
-/// 只映射**完全等价**的编码。`EUC-JP` 与 `Shift_JIS`、`EUC-TW` 与
-/// `Big5` 并不等价——早期版本把它们混为一谈，导致 EUC-JP 文件
-/// 保存后变成 Shift_JIS（乱码）。其余编码走 `Other`，由
-/// `encoding_rs` 按原始名称写回。
-fn encoding_to_doc(enc: &'static Encoding) -> DocEncoding {
-    match enc.name() {
-        "UTF-8" => DocEncoding::Utf8,
-        "GBK" => DocEncoding::Gbk,
-        "Shift_JIS" => DocEncoding::ShiftJis,
-        "Big5" => DocEncoding::Big5,
-        other => DocEncoding::Other(other.to_string()),
-    }
+    write_file_sync(document, path)
 }
 
 // 文件的增删改查操作
 
 /// 创建新的空文件。若文件已存在则报错——绝不能截断已有内容。
 pub async fn create_file(path: &Path) -> Result<()> {
-    // 确保父目录存在
     if let Some(parent) = path.parent() {
         if !parent.exists() {
             tokio::fs::create_dir_all(parent).await.map_err(Error::Io)?;
         }
     }
-    // `create_new(true)` 保证文件不存在才创建；`tokio::fs::write`
-    // 会静默截断已存在的文件，把用户内容清零。
     tokio::fs::OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -230,25 +227,19 @@ pub async fn delete_file(path: &Path) -> Result<()> {
     }
 }
 
-/// 重命名文件或目录
-/// 返回新的路径
+/// 重命名文件或目录，返回新的路径。
 pub async fn rename_file(old_path: &Path, new_name: &str) -> Result<PathBuf> {
     validate_file_name(new_name).map_err(Error::Other)?;
 
     let new_path = old_path.parent().map(|p| p.join(new_name)).ok_or_else(|| {
         Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))
     })?;
-
-    // 校验解析后的路径仍位于同一个父目录之内
     let parent = old_path.parent().ok_or_else(|| {
         Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid path"))
     })?;
     if !new_path.starts_with(parent) {
         return Err(Error::Other("rename escapes parent directory".into()));
     }
-
-    // POSIX rename 会静默替换已存在的目标——把 `a.md` 改名为已有
-    // 的 `b.md` 等于无提示销毁 `b.md`。目标存在时显式报错。
     if new_path.exists() {
         return Err(Error::Other(format!(
             "target already exists: {}",
@@ -284,11 +275,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("test_roundtrip.md");
 
-        let mut doc = Document::from_content(
-            "# Test\n\nHello world\n",
-            None,
-            DocEncoding::Utf8,
-        );
+        let mut doc = Document::from_content("# Test\n\nHello world\n", None, DocEncoding::Utf8);
         doc.set_path(path.clone());
 
         write_file(&doc, &path).await.unwrap();
@@ -344,7 +331,6 @@ mod tests {
 
         let doc = read_file(&path).await.unwrap();
         assert_eq!(doc.encoding(), DocEncoding::Utf8Bom);
-        // BOM 不应出现在正文里
         assert_eq!(doc.text_normalized(), "# 标题\n\n正文\n");
 
         write_file(&doc, &path).await.unwrap();
@@ -370,7 +356,6 @@ mod tests {
     #[tokio::test]
     async fn gbk_roundtrip_keeps_bytes() {
         let path = tmp_path("test_gbk.md");
-        // "中文标题\n" 的 GBK 字节
         let raw: Vec<u8> = vec![0xD6, 0xD0, 0xCE, 0xC4, 0xB1, 0xEA, 0xCC, 0xE2, 0x0A];
         std::fs::write(&path, &raw).unwrap();
 
@@ -391,14 +376,10 @@ mod tests {
 
     #[test]
     fn euc_jp_is_not_mislabelled_as_shift_jis() {
-        // EUC-JP 与 Shift_JIS 不等价。早期版本把它们混为一谈，
-        // EUC-JP 文件保存后会变成 Shift_JIS（乱码）。
-        let euc_jp = encoding_rs::EUC_JP;
-        assert_eq!(euc_jp.name(), "EUC-JP");
-        // `encoding_to_doc` 是私有的，但可以通过 `detect_and_decode`
-        // 间接验证：EUC-JP 必须落在 `Other` 分支里。
-        let (text, enc) = detect_and_decode(&[0xA4, 0xA2, 0xA4, 0xA4]).unwrap();
-        assert!(matches!(enc, DocEncoding::Other(ref s) if s == "EUC-JP"));
-        assert!(!text.is_empty());
+        // 直接在 seam 上断言：decode 必须把 EUC-JP 归到 `Other("EUC-JP")`，
+        // 而不是错误地等价成 Shift_JIS（早期版本会这样乱码）。
+        let doc = codec::decode(&[0xA4, 0xA2, 0xA4, 0xA4], None).unwrap();
+        assert!(matches!(doc.encoding(), DocEncoding::Other(ref s) if s == "EUC-JP"));
+        assert!(!doc.text_normalized().is_empty());
     }
 }

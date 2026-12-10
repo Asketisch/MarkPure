@@ -1,0 +1,13 @@
+[package]
+name = "mp_vim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mt_core = { path = "../core-lib" }
+ropey.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

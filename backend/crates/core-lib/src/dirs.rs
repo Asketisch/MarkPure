@@ -47,10 +47,10 @@ pub fn home_dir() -> Option<PathBuf> {
 /// harness 能把配置隔离到临时目录（测试不应污染用户的真实设置），
 /// 也方便做「便携版」安装——把配置放在程序目录旁边。
 pub fn app_config_dir() -> Option<PathBuf> {
-    if let Ok(dir) = std::env::var("MARKPURE_CONFIG_DIR") {
-        if !dir.trim().is_empty() {
-            return Some(PathBuf::from(dir));
-        }
+    if let Ok(dir) = std::env::var("MARKPURE_CONFIG_DIR")
+        && !dir.trim().is_empty()
+    {
+        return Some(PathBuf::from(dir));
     }
     config_dir().map(|d| d.join("markpure"))
 }

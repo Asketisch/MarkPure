@@ -44,3 +44,17 @@ docs/COMPETITOR_TODO.md
 
 # 性能测试夹具——由脚本生成，可随时重建（见 exportActions.svelte.ts 的说明）
 /synth-1k.md
+
+# 本地 AI 工具资源（ZCode 技能锁与本地代理技能目录）——不进开源仓库
+skills-lock.json
+.agents/
+
+# 用户本地资料（AGENTS.md 注明勿入库）：Claude Code 验证方法博文存档
+How the Claude Code team thinks about verification _ claude.dev Blog.html
+How the Claude Code team thinks about verification _ claude.dev Blog_files/
+
+# 差分层生成物：由 scripts/differential-goldens.sh 重建，不入库
+# （tests/goldens.rs 对比测试与 APPROVED-DIFFERENCES.md 例外——它们入库）
+backend/crates/markdown/tests/corpus/
+backend/crates/markdown/tests/goldens/goldens.json
+target/goldens_raw.json

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e78e323932a29b7fe357351d45ca3e3e48103946c5c62227e44258f394b4447d # shrinks to md = "# T\n\n正文段落 something here\n\n- [x] done\n", offset = 6
+cc 0c715a0fd9a6a4c96e74ec9454f44c22769de49ac652f03132cc2c560cc12c10 # shrinks to md = "```rust\nfn main() {}\n```\n\n---\n\n脚注。[^1]\n\n[^1]: 定义\n", offset = 52
+cc 08a3c5a7f2e8508448c11f067ad0af25ff841b99b57dac04cbe8dea783bfd716 # shrinks to md = "```rust\nfn main() {}\n```\n\n---\n\n代码块之后\n", offset = 21

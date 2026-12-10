@@ -102,6 +102,20 @@ pub struct EditorConfig {
     /// 默认 `false`，使现有用户的工作流不变。
     #[serde(default)]
     pub lint_on_save: bool,
+    /// 段落内单个换行是否按物理换行显示（true = 保留单换行，false = 按空格合并）。
+    #[serde(default)]
+    pub soft_breaks: bool,
+    /// 排版列宽（Standard / Wide / Full）。
+    #[serde(default)]
+    pub text_width: TextWidth,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextWidth {
+    #[default]
+    Standard,
+    Wide,
+    Full,
 }
 
 fn default_spellcheck_enabled() -> bool {
@@ -140,6 +154,8 @@ impl Default for AppConfig {
                 // 想要自动清理的用户在「设置 → 编辑器 → 保存时 lint」
                 // 中打开开关。
                 lint_on_save: false,
+                soft_breaks: false,
+                text_width: TextWidth::Standard,
             },
             window: WindowConfig {
                 width: 1200.0,
@@ -196,13 +212,14 @@ impl AppConfig {
                 // 他们的设置。
                 let backup = path.with_extension("toml.broken");
                 let _ = std::fs::write(&backup, raw);
-                let mut cfg = Self::default();
                 // 把警告带给界面——否则用户只会看到「设置全没了」，
                 // 却不知道是配置文件出了问题。
-                cfg.load_warning = Some(format!(
-                    "配置文件解析失败，已回退到默认设置（原文件已保留为 config.toml.broken）：{e}"
-                ));
-                cfg
+                Self {
+                    load_warning: Some(format!(
+                        "配置文件解析失败，已回退到默认设置（原文件已保留为 config.toml.broken）：{e}"
+                    )),
+                    ..Self::default()
+                }
             }
         };
         cfg.migrate_workspace_roots();
@@ -217,15 +234,14 @@ impl AppConfig {
     ///
     /// 始终可安全调用；幂等。
     pub fn migrate_workspace_roots(&mut self) {
-        if self.workspace_roots.is_empty() {
-            if let Some(path) = self.last_workspace.take() {
-                if !path.is_empty() {
-                    let root = WorkspaceRoot::from_path(&path);
-                    let id = root.id.clone();
-                    self.workspace_roots.push(root);
-                    self.active_workspace_root_id = Some(id);
-                }
-            }
+        if self.workspace_roots.is_empty()
+            && let Some(path) = self.last_workspace.take()
+            && !path.is_empty()
+        {
+            let root = WorkspaceRoot::from_path(&path);
+            let id = root.id.clone();
+            self.workspace_roots.push(root);
+            self.active_workspace_root_id = Some(id);
         }
     }
 

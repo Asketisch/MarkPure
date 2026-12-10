@@ -1,37 +1,20 @@
-//! 搜索与替换功能
+//! 跨文件替换。
 //!
-//! 提供跨文件查找和替换文本的功能。
+//! 本模块是 [`crate::selection`] 那道 seam 的薄调用方：文件集合、
+//! 编码读取、正则尺寸限制与遍历剪枝全部由 seam 拥有，因此预览与
+//! 实际替换永远作用在完全相同的一批文件上。这里只保留替换特有的
+//! 列偏移记录与落盘规则。
 
 use regex::Regex;
-use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use walkdir::WalkDir;
+use std::path::{Path, PathBuf};
 
-use super::{build_pattern, read_file_content, SearchOptions, Error as SearchError};
+use crate::selection::{build_pattern, compile_search_regex, read_file_content, walk_files};
 
 /// 单处替换：（行号，行内字节起点，行内字节终点，原文，替换文）
 type LineChange = (usize, usize, usize, String, String);
-
-/// 搜索 / 替换覆盖的文件扩展名白名单。实际替换与预览必须共用
-/// 同一份过滤逻辑，否则两者的结果集会漂移。
-const SEARCHABLE_EXTS: &[&str] = &[
-    "md", "markdown", "txt", "text", "html", "css", "js", "ts", "jsx",
-    "tsx", "json", "yaml", "yml", "toml", "xml", "rs", "py", "go",
-    "java", "c", "cpp", "h", "hpp", "swift", "kt", "rb", "php", "sh",
-    "bash", "zsh", "vue", "svelte",
-];
-
-/// 无扩展名的文件视为可搜索（与历史行为一致）；有扩展名时必须
-/// 在白名单内。
-fn is_searchable(path: &std::path::Path) -> bool {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) => SEARCHABLE_EXTS.contains(&ext.to_lowercase().as_str()),
-        None => true,
-    }
-}
 
 /// 用原文件的换行风格（CRLF / LF）与「是否以换行结尾」重新拼接
 /// 行。旧实现直接 `lines().join("\n")`，会把 CRLF 文件改写为 LF
@@ -43,6 +26,11 @@ fn join_lines(new_lines: &[String], original: &str) -> String {
         out.push_str(sep);
     }
     out
+}
+
+/// 把匹配编译为替换用的正则。seam 统一施加 ReDoS 尺寸限制。
+fn replacement_regex(pattern: &str, options: &crate::SearchOptions) -> Result<Regex, String> {
+    compile_search_regex(pattern, !options.case_sensitive).map_err(|e| e.to_string())
 }
 
 /// 表示文件中的单次替换
@@ -90,68 +78,24 @@ pub struct ReplaceRange {
 /// * `replacement` - 替换文本
 /// * `options` - 搜索选项
 pub fn replace_in_files(
-    root_path: &PathBuf,
+    root_path: &Path,
     query: &str,
     replacement: &str,
-    options: &SearchOptions,
+    options: &crate::SearchOptions,
 ) -> Result<ReplaceSummary, String> {
     let pattern = build_pattern(query, options).map_err(|e| e.to_string())?;
-
-    let regex: Regex = if options.case_sensitive {
-        RegexBuilder::new(&pattern)
-            .case_insensitive(false)
-            .build()
-            .map_err(|e| SearchError::Regex(e).to_string())?
-    } else {
-        RegexBuilder::new(&pattern)
-            .case_insensitive(true)
-            .build()
-            .map_err(|e| SearchError::Regex(e).to_string())?
-    };
+    let regex = replacement_regex(&pattern, options)?;
 
     let mut results: Vec<ReplaceResult> = Vec::new();
     let mut files_modified: HashMap<String, Vec<LineChange>> = HashMap::new();
 
-    // 遍历目录并查找匹配
-    // 剪枝 + 环护栏。此函数经 `replace_in_workspace` IPC 直接可达
-    // 用户输入：`follow_links` 下符号链接环会无限遍历，隐藏目录 /
-    // node_modules 不剪枝会把范围外的文件卷进替换（改写不可逆）。
-    let walker = WalkDir::new(root_path)
-        .follow_links(true)
-        .max_depth(options.max_depth.unwrap_or(10))
-        .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            e.file_name()
-                .to_str()
-                .map(|name| !(name.starts_with('.') || name == "node_modules" || name == "target"))
-                .unwrap_or(true)
-        });
-
-    for entry in walker.into_iter().filter_map(|e| e.ok()) {
-        let path = entry.path();
-
-        // 跳过二进制文件
-        if super::is_binary_file(&path.to_path_buf()) {
-            continue;
-        }
-
-        // 只搜索白名单内的文本文件
-        if !is_searchable(path) {
-            continue;
-        }
-
+    for path in walk_files(root_path, options.max_depth.unwrap_or(10)) {
         let file_path = path.to_string_lossy().to_string();
 
-        if let Ok(content) = read_file_content(&path.to_path_buf()) {
-            // (行号, 行内字节起点, 行内字节终点, 原文, 替换文)。
-            // 必须保留列偏移——旧实现丢弃列号后在落盘时用
-            // `line.find(original)` 重新定位（只命中第一次出现，
-            // 且可能命中刚写入的替换文本），同一行出现多次的
-            // 匹配会替换错位置。
-            let mut file_changes: Vec<(usize, usize, usize, String, String)> = Vec::new();
+        if let Ok(content) = read_file_content(&path) {
+            // 必须保留列偏移——旧实现丢弃后在落盘时用
+            // `line.find(original)` 重新定位，同一行多次出现会替换错位置。
+            let mut file_changes: Vec<LineChange> = Vec::new();
 
             for (line_number, line) in content.lines().enumerate() {
                 let line_num = line_number + 1;
@@ -171,8 +115,7 @@ pub fn replace_in_files(
             }
 
             if !file_changes.is_empty() {
-                // 执行实际的文件修改
-                if let Err(e) = apply_replacements_to_file(&path.to_path_buf(), &content, &file_changes) {
+                if let Err(e) = apply_replacements_to_file(&path, &content, &file_changes) {
                     eprintln!("Warning: Could not modify {}: {}", file_path, e);
                 }
                 files_modified.insert(file_path, file_changes);
@@ -204,9 +147,8 @@ pub fn replace_single(
         return Err("Line number out of range".to_string());
     }
 
-    // `from`/`to` 来自调用方（未来将是 IPC）：必须校验为行内的
-    // 合法字节边界，否则 `replace_range` 会因越界或落在多字节
-    // 字符中间而 panic。
+    // `from`/`to` 来自调用方：必须校验为行内的合法字节边界，
+    // 否则 `replace_range` 会因越界或落在多字节字符中间而 panic。
     let line = lines[line_idx];
     let from = from.min(line.len());
     let to = to.min(line.len()).max(from);
@@ -228,62 +170,22 @@ pub fn replace_single(
 
 /// 预览替换而不实际修改文件
 pub fn preview_replace(
-    root_path: &PathBuf,
+    root_path: &Path,
     query: &str,
     replacement: &str,
-    options: &SearchOptions,
+    options: &crate::SearchOptions,
 ) -> Result<Vec<ReplacePreview>, String> {
     let pattern = build_pattern(query, options).map_err(|e| e.to_string())?;
-
-    let regex: Regex = if options.case_sensitive {
-        RegexBuilder::new(&pattern)
-            .case_insensitive(false)
-            .build()
-            .map_err(|e| SearchError::Regex(e).to_string())?
-    } else {
-        RegexBuilder::new(&pattern)
-            .case_insensitive(true)
-            .build()
-            .map_err(|e| SearchError::Regex(e).to_string())?
-    };
+    let regex = replacement_regex(&pattern, options)?;
 
     // 键必须包含文件路径——旧实现只用行号做键，跨文件同编号的行会
     // 互相覆盖，导致预览丢失其他文件的结果。
     let mut file_preview: HashMap<(String, usize), ReplacePreview> = HashMap::new();
 
-    // 剪枝 + 环护栏。此函数经 `replace_in_workspace` IPC 直接可达
-    // 用户输入：`follow_links` 下符号链接环会无限遍历，隐藏目录 /
-    // node_modules 不剪枝会把范围外的文件卷进替换（改写不可逆）。
-    let walker = WalkDir::new(root_path)
-        .follow_links(true)
-        .max_depth(options.max_depth.unwrap_or(10))
-        .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            e.file_name()
-                .to_str()
-                .map(|name| !(name.starts_with('.') || name == "node_modules" || name == "target"))
-                .unwrap_or(true)
-        });
-
-    for entry in walker.into_iter().filter_map(|e| e.ok()) {
-        let path = entry.path();
-
-        if super::is_binary_file(&path.to_path_buf()) {
-            continue;
-        }
-
-        // 与 `replace_in_files` 使用同一份扩展名过滤，
-        // 保证「预览」与「实际替换」作用在相同的文件集合上。
-        if !is_searchable(path) {
-            continue;
-        }
-
+    for path in walk_files(root_path, options.max_depth.unwrap_or(10)) {
         let file_path_str = path.to_string_lossy().to_string();
 
-        if let Ok(content) = read_file_content(&path.to_path_buf()) {
+        if let Ok(content) = read_file_content(&path) {
             let lines: Vec<&str> = content.lines().collect();
 
             for (line_number, line) in lines.iter().enumerate() {
@@ -323,7 +225,6 @@ pub fn preview_replace(
         }
     }
 
-    // 汇总预览
     let mut all_previews: Vec<ReplacePreview> = file_preview.into_values().collect();
     all_previews.sort_by_key(|p| (p.file_path.clone(), p.line_number));
 
@@ -333,9 +234,7 @@ pub fn preview_replace(
 /// 把替换应用到文件。
 ///
 /// 按解析时记录的**精确字节偏移**落盘，按列降序应用（从行尾到
-/// 行首），保证前面的偏移始终有效。旧实现丢弃列号、落盘时用
-/// `line.find(original)` 重新定位：同一行出现多次的匹配只有第一
-/// 次能被正确替换，且 `find` 可能命中刚写入的替换文本，把文件改坏。
+/// 行首），保证前面的偏移始终有效。
 fn apply_replacements_to_file(
     path: &PathBuf,
     content: &str,
@@ -343,7 +242,6 @@ fn apply_replacements_to_file(
 ) -> Result<(), std::io::Error> {
     let mut new_lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
 
-    // 按行分组变更
     let mut changes_by_line: HashMap<usize, Vec<&LineChange>> = HashMap::new();
     for change in changes {
         changes_by_line.entry(change.0).or_default().push(change);
@@ -355,13 +253,10 @@ fn apply_replacements_to_file(
             continue;
         }
 
-        // 按列降序排序，从行尾应用到行首
         let mut sorted_changes: Vec<&LineChange> = line_changes.clone();
         sorted_changes.sort_by_key(|c| std::cmp::Reverse(c.1));
 
         for (_, from, to, _, replacement) in &sorted_changes {
-            // 偏移来自同一份内容的解析结果，正常不会越界；
-            // 仍做防御性截断，避免任何上游改动让 replace_range panic。
             let line_len = new_lines[line_idx].len();
             let from = (*from).min(line_len);
             let to = (*to).min(line_len).max(from);
@@ -387,13 +282,7 @@ mod tests {
         let file_path = dir.path().join("test.md");
         writeln!(fs::File::create(&file_path).unwrap(), "Hello World").unwrap();
 
-        let result = replace_single(
-            file_path.to_str().unwrap(),
-            1,
-            0,
-            5,
-            "Goodbye",
-        );
+        let result = replace_single(file_path.to_str().unwrap(), 1, 0, 5, "Goodbye");
 
         assert!(result.is_ok());
         let content = fs::read_to_string(&file_path).unwrap();
@@ -408,7 +297,7 @@ mod tests {
         let file_path = dir.path().join("dup.md");
         writeln!(fs::File::create(&file_path).unwrap(), "ab ab").unwrap();
 
-        let options = SearchOptions {
+        let options = crate::SearchOptions {
             case_sensitive: true,
             whole_word: false,
             use_regex: false,
@@ -428,7 +317,7 @@ mod tests {
         let file_path = dir.path().join("crlf.md");
         fs::write(&file_path, "hello\r\nworld\r\n").unwrap();
 
-        let options = SearchOptions {
+        let options = crate::SearchOptions {
             case_sensitive: true,
             whole_word: false,
             use_regex: false,
@@ -445,33 +334,28 @@ mod tests {
     fn test_replace_single_bounds_are_guarded() {
         let dir = tempdir().unwrap();
 
-        // 越过行尾的范围：截断到行尾，合法而不是 panic
         let p1 = dir.path().join("a.md");
         writeln!(fs::File::create(&p1).unwrap(), "abc").unwrap();
         let r = replace_single(p1.to_str().unwrap(), 1, 0, 9999, "x");
         assert!(r.is_ok());
         assert_eq!(fs::read_to_string(&p1).unwrap().trim(), "x");
 
-        // 落在多字节字符中间的字节位置：拒绝而不是 panic
         let p2 = dir.path().join("b.md");
         writeln!(fs::File::create(&p2).unwrap(), "你好abc").unwrap();
         let r = replace_single(p2.to_str().unwrap(), 1, 1, 2, "x");
         assert!(r.is_err());
 
-        // 行号越界
         let r = replace_single(p2.to_str().unwrap(), 99, 0, 1, "x");
         assert!(r.is_err());
     }
 
     #[test]
     fn test_preview_replace_keeps_distinct_files() {
-        // 两个文件都在第 1 行有匹配：旧实现按行号做 HashMap 键，
-        // 后者的条目会覆盖前者。
         let dir = tempdir().unwrap();
         writeln!(fs::File::create(dir.path().join("a.md")).unwrap(), "same").unwrap();
         writeln!(fs::File::create(dir.path().join("b.md")).unwrap(), "same").unwrap();
 
-        let options = SearchOptions {
+        let options = crate::SearchOptions {
             case_sensitive: true,
             whole_word: false,
             use_regex: false,

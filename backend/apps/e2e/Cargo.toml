@@ -1,0 +1,24 @@
+[package]
+name = "mp_e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "MarkPure 端到端测试驱动器：在无头 GPUI 窗口里驱动真实应用"
+
+[dependencies]
+markpure = { path = "../desktop" }
+# test-support 提供无头上下文（虚拟时钟 + 真实文本整形 + 离屏渲染）与元素观测。
+gpui-kit = { workspace = true, features = ["test-support"] }
+mp_editor = { path = "../../crates/editor" }
+mt_core = { path = "../../crates/core-lib" }
+search = { path = "../../crates/search" }
+serde_json.workspace = true
+serde.workspace = true
+toml.workspace = true
+image.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+name = "mp_e2e"
+path = "src/main.rs"

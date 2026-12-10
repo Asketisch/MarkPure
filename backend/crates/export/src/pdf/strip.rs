@@ -128,51 +128,24 @@ pub fn strip_markdown(text: &str) -> String {
 /// 编号 `[N]`（`N` 由 `markdown::collect_footnotes` 分配）。
 /// 已定义的引用会重新映射；没有匹配定义的 `[^label]`
 /// 保持原样，让用户能在导出的 PDF 中发现断裂的引用。
+#[cfg(test)]
 pub fn substitute_footnote_refs(text: &str, footnotes: &[markdown::FootnoteDef]) -> String {
-    if footnotes.is_empty() {
-        return text.to_string();
-    }
-    // 从预先收集的脚注构建 label→number 映射。
-    let mut out = String::with_capacity(text.len());
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '['
-            && i + 1 < chars.len()
-            && chars[i + 1] == '^'
-            && i + 2 < chars.len()
-            && chars[i + 2] != ']'
-        {
-            // `strip_markdown` 保留 `[^label]` 形式（含 `^`），
-            // 这里按标签查文档顺序编号并改写为 `[N]`。
-            let label_start = i + 2;
-            let mut label_end = label_start;
-            while label_end < chars.len() && chars[label_end] != ']' {
-                label_end += 1;
-            }
-            let label: String = chars[label_start..label_end].iter().collect();
-            let num = footnotes.iter().find(|n| n.label == label).map(|n| n.number);
-            out.push('[');
-            match num {
-                Some(n) => out.push_str(&n.to_string()),
-                None => {
-                    out.push('^');
-                    out.push_str(&label);
-                }
-            }
-            out.push(']');
-            i = if label_end < chars.len() { label_end + 1 } else { label_end };
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
+    // Retained name for the historical call site; the single rewriter lives
+    // behind the `blocks` seam.
+    crate::blocks::rewrite_footnote_refs(text, footnotes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Moved here from the old orchestration loop for locality with its
+    // siblings: `strip_markdown` and its regression tests share one module.
+    #[test]
+    fn test_strip_markdown() {
+        assert_eq!(strip_markdown("**bold**"), "bold");
+        assert_eq!(strip_markdown("plain text"), "plain text");
+    }
 
     #[test]
     fn test_strip_markdown_inline() {

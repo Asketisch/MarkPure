@@ -1,29 +1,17 @@
-//! PNG 图片导出辅助函数。
+//! Narrow save adapter for PNG export.
 //!
-//! PNG 导出管线在前端与后端之间拆分：
-//!
-//! 1. 前端用与编辑器相同的所见即所得引擎把文档渲染到隐藏的
-//!    DOM 节点（`html-to-image` + 现有的 `markdown::to_html_*`
-//!    管线），因此 KaTeX、Mermaid、代码块高亮和图片都能以
-//!    100% 保真度免费获得。
-//!
-//! 2. 前端把生成的 PNG 字节流以 base64 字符串通过 IPC 桥传回。
-//!
-//! 3. 本模块唯一的工作是校验字节流并写入磁盘。我们不重新编码
-//!    或变换字节——像素数据的事实来源是前端。
-//!
-//! 保持这层足够薄，意味着 PNG 导出会自动继承未来所有的渲染
-//! 改进（主题变量、虚拟化集成等），无需经过 Rust 往返。
+//! All rendering decisions and offscreen raster mechanics live in the deep
+//! [`render`](crate::render) module. This module's only job is to validate a
+//! PNG byte stream and write it to disk, and to keep the historical public
+//! entry points stable by re-exporting the render seam.
 
+use mt_core::theme::ThemeId;
 use std::path::Path;
+
+pub use crate::render::{render_markdown_to_png_bytes, render_mermaid_diagram_to_png};
 
 /// 校验 `png_bytes` 是真实 PNG 后再写入 `output_path`。字节串无法
 /// 按 PNG 解码、或文件系统拒绝写入时，返回带可读信息的 `Err`。
-///
-/// 通过 `image` crate 校验，避免恶意调用方用 `.png` 扩展名诱导我们
-/// 写入任意字节（例如操作系统会交给浏览器打开的 HTML 载荷）。
-/// 任何失败都会把具体错误透传出来，让 UI 能给用户展示比“静默生成
-/// 空文件”更有用的信息。
 pub fn export_png_save(png_bytes: &[u8], output_path: &str) -> Result<(), String> {
     // PNG 签名固定 8 字节。更短的载荷即为损坏数据——不必动用更重的
     // 解码器，直接拒绝。
@@ -50,14 +38,21 @@ pub fn export_png_save(png_bytes: &[u8], output_path: &str) -> Result<(), String
     Ok(())
 }
 
+/// 纯 Rust 将 Markdown 离屏渲染并保存为 PNG 文件。
+pub fn export_png_from_markdown(
+    markdown: &str,
+    theme_id: Option<ThemeId>,
+    output_path: &str,
+) -> Result<(), String> {
+    let bytes = render_markdown_to_png_bytes(markdown, theme_id)?;
+    export_png_save(&bytes, output_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::{ImageBuffer, Rgba};
 
-    /// 测试时用作用域内的 `image` 编码器构建 1×1 透明 PNG。
-    /// 避免手工编写 CRC 夹具（很容易出错——1 像素图的 IDAT
-    /// CRC 手工计算并不简单）。
     fn transparent_1x1_png() -> Vec<u8> {
         let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
             ImageBuffer::from_pixel(1, 1, Rgba([0, 0, 0, 0]));
@@ -82,7 +77,7 @@ mod tests {
 
     #[test]
     fn rejects_truncated_payload() {
-        let truncated = &[0x89, 0x50, 0x4e, 0x47][..]; // PNG signature only
+        let truncated = &[0x89, 0x50, 0x4e, 0x47][..];
         let tmp = std::env::temp_dir().join("markpure_png_short_test.png");
         let err = export_png_save(truncated, tmp.to_str().unwrap())
             .expect_err("short payload should be rejected");
@@ -106,5 +101,25 @@ mod tests {
         let err = export_png_save(&bytes, "/nonexistent/dir/x.png")
             .expect_err("bad path should be rejected");
         assert!(err.contains("write"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn pure_rust_markdown_to_png_renders_valid_image() {
+        let md = "# MarkPure\n\nPure-Rust GPU & offscreen rendering with $E = mc^2$.\n\n```rust\nfn main() {}\n```\n";
+        let bytes = render_markdown_to_png_bytes(md, Some(ThemeId::Light))
+            .expect("pure-Rust PNG render");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory(&bytes).expect("decode rendered PNG");
+        assert!(decoded.width() >= 900);
+        assert!(decoded.height() >= 200);
+    }
+
+    #[test]
+    fn pure_rust_mermaid_renders_valid_png() {
+        let bytes = render_mermaid_diagram_to_png("flowchart LR\nA[Input] --> B[Output]")
+            .expect("pure-Rust mermaid PNG");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory(&bytes).expect("decode mermaid PNG");
+        assert!(decoded.width() > 100 && decoded.height() > 60);
     }
 }

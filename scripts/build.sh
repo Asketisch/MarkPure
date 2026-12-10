@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-# MarkPure Build Script
+# MarkPure Pure-Rust Build Script
 # Usage:
 #   ./build.sh          - debug build
 #   ./build.sh release   - release (optimized) build
@@ -24,55 +24,35 @@ log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 # ---- Clean ----
 if [ "$MODE" = "clean" ]; then
     log_info "Cleaning build artifacts..."
-    rm -rf "$PROJECT_DIR/dist"
     cd "$PROJECT_DIR" && cargo clean
     log_info "Clean done."
     exit 0
 fi
 
 # ---- Check dependencies ----
-check_cmd() {
-    if ! command -v "$1" &>/dev/null; then
-        log_error "$1 is not installed. Please install it first."
-        exit 1
-    fi
-}
-
-check_cmd node
-check_cmd cargo
-
-# ---- Step 1: Install npm dependencies ----
-log_info "Installing npm dependencies..."
-cd "$PROJECT_DIR"
-npm install --silent 2>/dev/null
-
-# ---- Step 2: Generate app icons (PNG + macOS icns) ----
-log_info "Generating app icons..."
-if [ -f "$PROJECT_DIR/scripts/gen-icns.sh" ]; then
-    bash "$PROJECT_DIR/scripts/gen-icns.sh" || log_warn "Icon generation failed, continuing without icons"
+if ! command -v cargo &>/dev/null; then
+    log_error "cargo is not installed. Please install Rust toolchain first."
+    exit 1
 fi
 
-# ---- Step 3: Build frontend (Vite) ----
-log_info "Building frontend (Vite)..."
-cd "$PROJECT_DIR"
-npx vite build .
+# ---- Step 1: Generate macOS app icons if on macOS ----
+if [ "$(uname -s)" = "Darwin" ] && [ -f "$PROJECT_DIR/scripts/gen-icns.sh" ]; then
+    log_info "Generating macOS app icons..."
+    bash "$PROJECT_DIR/scripts/gen-icns.sh" || log_warn "Icon generation failed, continuing without regenerating icons"
+fi
 
-# ---- Step 4: Build Rust backend ----
-# Force recompile so rust-embed picks up fresh dist/ assets
-touch "$PROJECT_DIR/backend/apps/desktop/src/main.rs"
-
+# ---- Step 2: Build pure-Rust GPUI binary ----
 CARGO_FLAG=""
 if [ "$MODE" = "release" ]; then
     CARGO_FLAG="--release"
-    log_info "Building Rust backend (release)..."
+    log_info "Building MarkPure pure-Rust GPUI binary (release)..."
 else
-    log_info "Building Rust backend (debug)..."
+    log_info "Building MarkPure pure-Rust GPUI binary (debug)..."
 fi
 
 cd "$PROJECT_DIR"
-cargo build $CARGO_FLAG
+cargo build $CARGO_FLAG --bin markpure
 
-# ---- Done ----
 if [ "$MODE" = "release" ]; then
     BINARY="$PROJECT_DIR/target/release/markpure"
 else
