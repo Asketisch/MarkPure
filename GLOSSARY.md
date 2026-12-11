@@ -20,21 +20,21 @@
 
 | 模块 | 位置 | seam 之后是什么 |
 |---|---|---|
-| **命令注册表（Command registry）** | `backend/apps/desktop/src/command_registry/` | id → 强类型命令 → GPUI 动作 → 加速器 → 菜单标签 → 处理器的单一 join；无头 `interpret` 解释器 + `Effect` 应用端。 |
-| **选择器导航（PickerNav）** | `backend/apps/desktop/src/picker.rs` | 命令面板/快速切换器共用的候选数、截断（24）、选中夹取、回绕与激活。 |
-| **工作区转移（Workspace transition）** | `backend/apps/desktop/src/workspace_transitions/` | 意图 → 无头计划 → 完整效果（配置、按根展开、hub、标签页、会话、主题覆写）。 |
-| **文件选择（File selection）** | `backend/crates/search/src/selection.rs` | 编码探测、二进制判定、扩展名策略、`DirKey` 平台 adapter、带 ReDoS 限制的 regex 编译与唯一 walker。 |
-| **拼写检查（Spellcheck seam）** | `backend/crates/spellcheck/src/lib.rs` | 语言路由、CJK 分词、UTF-16→UTF-8 偏移重定基；macOS / English 双 adapter。 |
-| **表格结构（TableStructure）** | `backend/crates/markdown/src/table.rs` | parse、serialize 与 `\|` 转义 invariant；`ast/parse.rs` 与 `transform_table` 是它的调用方。 |
-| **光标感知解析（Caret parse）** | `backend/crates/markdown/src/ast/caret.rs` | 一套语法选项、一个 builder；reveal 是薄 adapter。 |
-| **Markdown → blocks** | `backend/crates/export/src/blocks.rs` | 标题/段落/表格（含对齐）/脚注引用/图片（alt+尺寸）/mermaid 源一次性分类；HTML/Word/PDF 是 adapter。 |
-| **PDF 组合（Document composition）** | `backend/crates/export/src/pdf/document.rs` | printpdf 状态、分页策略、字体使用与放置；`pdf/mod.rs` 只暴露 `export_pdf`。 |
-| **图渲染（Diagram rendering）** | `backend/crates/export/src/render.rs` | mmdc-or-Rust 决策、测试注入与栅格化；`png.rs` 是保存 adapter。 |
-| **脚本分类（Script classification）** | `backend/crates/export/src/script.rs` | 一张字符表同时回答「需要什么字体」与「多宽/可否断行」。 |
-| **字节保真（Codec）** | `backend/crates/fs/src/io.rs`（`codec` 模块） | bytes → Document → bytes：BOM、编码标签等价、行尾、拒绝不可编码重写、原子写。 |
-| **变更通知（Change notification）** | `backend/crates/fs/src/watcher.rs` | OS 事件 → 受影响根/文档决策；FSEvents 与登记拼写是两个 adapter。 |
-| **图片摄取（Image ingest）** | `backend/crates/assets/src/ingest.rs` | 数据 URL 剥离、base64 解码、magic-byte MIME 探测、安全命名；local/data-URI/remote 三 adapter，SSRF 分类可注入测试。 |
-| **持久化集合（PersistedStore）** | `backend/crates/bookmark/src/store.rs` | 配置目录解析、原子写、损坏恢复、序列化、锁与 ID/时间戳；内存 adapter 供测试。 |
+| **命令注册表（Command registry）** | `crates/markpure/src/command_registry/` | id → 强类型命令 → GPUI 动作 → 加速器 → 菜单标签 → 处理器的单一 join；无头 `interpret` 解释器 + `Effect` 应用端。 |
+| **选择器导航（PickerNav）** | `crates/markpure/src/picker.rs` | 命令面板/快速切换器共用的候选数、截断（24）、选中夹取、回绕与激活。 |
+| **工作区转移（Workspace transition）** | `crates/markpure/src/workspace_transitions/` | 意图 → 无头计划 → 完整效果（配置、按根展开、hub、标签页、会话、主题覆写）。 |
+| **文件选择（File selection）** | `crates/search/src/selection.rs` | 编码探测、二进制判定、扩展名策略、`DirKey` 平台 adapter、带 ReDoS 限制的 regex 编译与唯一 walker。 |
+| **拼写检查（Spellcheck seam）** | `crates/spellcheck/src/lib.rs` | 语言路由、CJK 分词、UTF-16→UTF-8 偏移重定基；macOS / English 双 adapter。 |
+| **表格结构（TableStructure）** | `crates/markdown/src/table.rs` | parse、serialize 与 `\|` 转义 invariant；`ast/parse.rs` 与 `transform_table` 是它的调用方。 |
+| **光标感知解析（Caret parse）** | `crates/markdown/src/ast/caret.rs` | 一套语法选项、一个 builder；reveal 是薄 adapter。 |
+| **Markdown → blocks** | `crates/export/src/blocks.rs` | 标题/段落/表格（含对齐）/脚注引用/图片（alt+尺寸）/mermaid 源一次性分类；HTML/Word/PDF 是 adapter。 |
+| **PDF 组合（Document composition）** | `crates/export/src/pdf/document.rs` | printpdf 状态、分页策略、字体使用与放置；`pdf/mod.rs` 只暴露 `export_pdf`。 |
+| **图渲染（Diagram rendering）** | `crates/export/src/render.rs` | mmdc-or-Rust 决策、测试注入与栅格化；`png.rs` 是保存 adapter。 |
+| **脚本分类（Script classification）** | `crates/export/src/script.rs` | 一张字符表同时回答「需要什么字体」与「多宽/可否断行」。 |
+| **字节保真（Codec）** | `crates/fs/src/io.rs`（`codec` 模块） | bytes → Document → bytes：BOM、编码标签等价、行尾、拒绝不可编码重写、原子写。 |
+| **变更通知（Change notification）** | `crates/fs/src/watcher.rs` | OS 事件 → 受影响根/文档决策；FSEvents 与登记拼写是两个 adapter。 |
+| **图片摄取（Image ingest）** | `crates/assets/src/ingest.rs` | 数据 URL 剥离、base64 解码、magic-byte MIME 探测、安全命名；local/data-URI/remote 三 adapter，SSRF 分类可注入测试。 |
+| **持久化集合（PersistedStore）** | `crates/bookmark/src/store.rs` | 配置目录解析、原子写、损坏恢复、序列化、锁与 ID/时间戳；内存 adapter 供测试。 |
 
 ## 已知历史 bug → 现在的测试
 
@@ -45,3 +45,11 @@
 - 拼写检查 CJK「仅 macOS」文档失实 → macOS 上 `zh-CN`/`ja` 真实路由到原生 adapter
 - 文件监视对已打开文档失效 → `watcher::tests::prefix_decision_respects_path_boundary`（`/proj` vs `/proj2` 边界）
 - 缺失 i18n key 显示原始 id → `mt_core` i18n 三表对称测试 + 86 个桌面端键补齐（`i18n/desktop.rs`）
+- 词内 `^x^` / `~x~` 原样显示（pulldown 定界符不认词内形式）→ `markdown/src/ast/parse/mod.rs`（`push_mapped_tail` 跨 Text 事件摘除定界符）+ `ast/inline.rs::parses_intraword_superscript_and_subscript`
+- 行内公式后紧跟标点时按 TeX 原文显示（标点粘进公式词）→ `typeset/src/inline_words.rs` 数学词自包含 + `lib.rs::inline_math_followed_by_punctuation_typesets`
+- 同段「文字+`$$`公式」块序颠倒 / 幽灵空段落 → `markdown/src/ast/parse/mod.rs` DisplayMath 切分（`flush_any_para`）+ 空段落不入文档 + `display_math_splits_paragraph_in_source_order`
+- 代码块点击光标错位一整行（锚点从围栏行起算、每行仅 1 锚）→ `CodeBlock.body_range` 取 Text 事件真实区间 + `code.rs` 逐字符锚点 + `code_block_anchors_map_to_body_chars`
+- 脚注引用「点击可跳转」不实现 → `HitKind::FootnoteRef` 行内热区 + desktop `wysiwyg_hits::scroll_to_footnote`
+- `#welcome` 标签折行把 `#` 与词拆开 → `inline_words.rs` 同 extra 词素不断行 + `tag_hashtag_stays_with_its_word`
+- 数学块 live 源码单行长串溢出、无行锚点 → `blocks.rs` 逐行绘制 + 逐行锚点
+- 数学重音（`\hat`/`\vec`/`\dot`）浮在字母上方 → `math/constructs.rs::layout_accent` 用字形顶近似

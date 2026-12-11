@@ -42,7 +42,7 @@ case "$mode" in
     run "属性测试" cargo test --workspace --exclude mp_e2e --locked -- prop_
     ;;
   diff)
-    if [ -f backend/crates/markdown/tests/goldens/goldens.json ]; then
+    if [ -f crates/markdown/tests/goldens/goldens.json ]; then
       run "差分比较测试" cargo test -p markdown --locked --test goldens
     else
       echo "⚠  尚未生成 golden：先运行 ./scripts/differential-goldens.sh（需要 git worktree + 旧树的 Rust 工具链）"

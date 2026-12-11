@@ -11,7 +11,7 @@ set -e
 # 产物是 target/MarkPure-windows/ 目录（markpure.exe + 图标 + 说明），
 # 压缩成 zip 交给发布流程（CI 里用 PowerShell Compress-Archive）。
 #
-# exe 自身的图标与版本信息由 backend/apps/desktop/build.rs 在
+# exe 自身的图标与版本信息由 crates/markpure/build.rs 在
 # Windows 构建时经 winresource 嵌入，这里只需打包运行时文件。
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"

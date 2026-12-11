@@ -3,7 +3,7 @@
 #
 # MarkPure 的 pureRust 重写尚未提交（工作区大改）；旧 crate 的 `to_html`、
 # `export_html`、`extract_headings` 等仍在 HEAD 上。把它们放进独立 worktree，
-# 用一个小 dumper 逐个跑语料，产出 `backend/crates/markdown/tests/goldens/*.json`。
+# 用一个小 dumper 逐个跑语料，产出 `crates/markdown/tests/goldens/*.json`。
 # 之后 `cargo test -p markdown --test goldens` 对比当前实现与 golden——
 # 差异要么在 APPROVED-DIFFERENCES.md 里（有意变更），要么是回归。
 #
@@ -15,9 +15,9 @@ cd "$ROOT"
 
 ORACLE_COMMIT="${ORACLE_COMMIT:-f5ebf3f}"
 WORKTREE="target/oracle-worktree"
-GOLDENS_DIR="backend/crates/markdown/tests/goldens"
+GOLDENS_DIR="crates/markdown/tests/goldens"
 DUMPER_SRC="scripts/oracle/dumper.rs"
-CORPUS_DIR="backend/crates/markdown/tests/corpus"
+CORPUS_DIR="crates/markdown/tests/corpus"
 
 rebuild=0
 [ "${1:-}" = "--rebuild" ] && rebuild=1
@@ -80,10 +80,10 @@ raw = json.load(open(sys.argv[1]))
 out = {}
 for key, value in raw.items():
     out[key] = value
-pathlib.Path("backend/crates/markdown/tests/goldens/goldens.json").write_text(
+pathlib.Path("crates/markdown/tests/goldens/goldens.json").write_text(
     json.dumps(out, ensure_ascii=False, indent=2)
 )
-print(f"✅ {len(out)} golden 条目 → backend/crates/markdown/tests/goldens/goldens.json")
+print(f"✅ {len(out)} golden 条目 → crates/markdown/tests/goldens/goldens.json")
 PYEOF
 
 git worktree remove "$WORKTREE" --force 2>/dev/null || true

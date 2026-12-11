@@ -14,9 +14,9 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 
 | 层 | 内容 | 放哪 | 命令 |
 |---|---|---|---|
-| **E2E** | 无头 GPUI 窗口驱动真实应用：真实事件分发、真实像素证据、磁盘字节断言 | `backend/apps/e2e/`（独立 crate `mp_e2e`，避免把 `test-support` 并入单测编译） | `cargo run -p mp_e2e` |
-| **属性** | proptest 生成器：往返/幂等/不动点/不变量 | `backend/crates/*/tests/properties*.rs` | `cargo test --workspace prop_` |
-| **差分** | 旧实现（`f5ebf3f`）做 oracle，对比 `to_html`/`extract_*` | `backend/crates/markdown/tests/goldens.rs` | `cargo test -p markdown --test goldens` |
+| **E2E** | 无头 GPUI 窗口驱动真实应用：真实事件分发、真实像素证据、磁盘字节断言 | `crates/mp_e2e/`（独立 crate `mp_e2e`，避免把 `test-support` 并入单测编译） | `cargo run -p mp_e2e` |
+| **属性** | proptest 生成器：往返/幂等/不动点/不变量 | `crates/*/tests/properties*.rs` | `cargo test --workspace prop_` |
+| **差分** | 旧实现（`f5ebf3f`）做 oracle，对比 `to_html`/`extract_*` | `crates/markdown/tests/goldens.rs` | `cargo test -p markdown --test goldens` |
 
 ## E2E
 
@@ -28,7 +28,7 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 - **隔离**：每场景独立子进程 + 独立 `MARKPURE_CONFIG_DIR`（进程级环境变量，散落 9 个文件，故不共享）。
 - **定时逻辑**用虚拟时钟 `advance(ms)`；OS 文件监视这类墙钟事件用有上限的 `wait_until`（禁止固定 sleep）。
 
-场景目录（`backend/apps/e2e/src/scenarios/`）按功能组拆分，当前 31 个：
+场景目录（`crates/mp_e2e/src/scenarios/`）按功能组拆分，当前 31 个：
 
 | 组 | 覆盖 |
 |---|---|

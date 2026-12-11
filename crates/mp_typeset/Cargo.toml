@@ -1,0 +1,14 @@
+[package]
+name = "mp_typeset"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mt_core = { path = "../mt_core" }
+markdown = { path = "../markdown" }
+syntect.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

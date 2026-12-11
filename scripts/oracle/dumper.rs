@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 fn main() {
     // 语料目录：默认从仓库根的相对路径定位（脚本在 worktree/scripts/oracle 里运行）。
-    let corpus = PathBuf::from("../../backend/crates/markdown/tests/corpus");
+    let corpus = PathBuf::from("../../crates/markdown/tests/corpus");
     let mut entries = BTreeMap::new();
 
     let mut md_files: Vec<_> = std::fs::read_dir(&corpus)

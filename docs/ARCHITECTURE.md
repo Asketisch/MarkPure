@@ -6,7 +6,7 @@
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│              Rust 桌面壳 (backend/)                  │
+│              Rust 桌面壳 ()                  │
 │  ┌───────────────────────────────────────────────┐ │
 │  │          Svelte 5 前端 (frontend/src/)         │ │
 │  │  ┌─────────────────────────────────────────┐  │ │
@@ -57,7 +57,7 @@ MarkPure/
 │   ├── plugins/                # ProseMirror 插件（多光标、列选、Vim、撤销树）
 │   ├── nodeviews/              # 代码块 / Mermaid / TOC 的 NodeView
 │   └── stores/                 # Svelte 5 runes 状态
-├── backend/
+├── 
 │   ├── apps/desktop/           # 桌面应用入口（窗口、WebView、IPC 分发）
 │   └── crates/                 # core-lib / fs / markdown / export / search /
 │                               # bookmark / assets / spellcheck

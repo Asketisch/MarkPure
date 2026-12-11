@@ -9,7 +9,7 @@ ICO 容器支持直接内嵌 PNG 数据（Windows Vista+ 原生支持 PNG entry�
     python3 scripts/make-ico.py                # 输出 resources/icons/markpure.ico
     python3 scripts/make-ico.py out.ico        # 输出到指定路径
 
-产物提交进版本库（backend/apps/desktop/build.rs 经 winresource 在
+产物提交进版本库（crates/markpure/build.rs 经 winresource 在
 Windows 构建时嵌入 exe），日常无需重新生成——只有图标本身变化时才重跑。
 """
 

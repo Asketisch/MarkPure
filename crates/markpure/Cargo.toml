@@ -1,0 +1,29 @@
+[package]
+name = "markpure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A pure-Rust GPU-accelerated WYSIWYG Markdown editor"
+
+[dependencies]
+gpui-kit.workspace = true
+mt_core = { path = "../mt_core" }
+mp_vim = { path = "../mp_vim" }
+mp_typeset = { path = "../mp_typeset" }
+mp_editor = { path = "../mp_editor" }
+fs = { path = "../fs" }
+markdown = { path = "../markdown" }
+export = { path = "../export" }
+search = { path = "../search" }
+bookmark = { path = "../bookmark" }
+assets = { path = "../assets" }
+spellcheck = { path = "../spellcheck" }
+rfd = "0.15"
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

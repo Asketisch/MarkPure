@@ -61,9 +61,9 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 ### 1.8 内联脚注 — P2-2（2026-06-08）✅
 
-`FootnoteRefExtension` 提供 `setFootnoteRef` / `unsetFootnoteRef` / `insertFootnoteRef` 命令；后端 `backend/crates/markdown/src/pandoc.rs` 已有 `parse_footnotes` / `render_footnotes_html`，编辑端已接入。
+`FootnoteRefExtension` 提供 `setFootnoteRef` / `unsetFootnoteRef` / `insertFootnoteRef` 命令；后端 `crates/markdown/src/pandoc.rs` 已有 `parse_footnotes` / `render_footnotes_html`，编辑端已接入。
 
-- **关键文件**：`frontend/src/extensions/blocks/footnote-extension.ts`、`backend/crates/markdown/src/pandoc.rs`
+- **关键文件**：`frontend/src/extensions/blocks/footnote-extension.ts`、`crates/markdown/src/pandoc.rs`
 - **触发方式**：命令面板 `insert.footnote_ref` / quick-insert「Footnote Reference」项
 
 ### 1.9 真正多光标编辑（Multi-Cursor）— P0-3（2026-06-14）✅
@@ -129,7 +129,7 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 `FileWatcher`（notify crate）通过 `onFileChanges` IPC 推送；编辑器收到事件后对比当前 tab 文件路径，弹 `Dialog.svelte` 询问 **重新加载** / **保留我的修改** / **比较差异**。
 
-- **关键文件**：`backend/crates/fs/src/watcher.rs`、`frontend/src/editor/commands/workspace.ts:226`
+- **关键文件**：`crates/fs/src/watcher.rs`、`frontend/src/editor/commands/workspace.ts:226`
 - **参考**：主流编辑器对磁盘文件变化的提示
 
 ### 2.2 文件树自动刷新 — P0-5（2026-06-08）✅
@@ -142,7 +142,7 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 `BacklinksPanel.svelte` 在侧栏聚合显示所有链接到当前页面的文档，追踪 currentPage、debounced 加载、`requestSeq` 防过期。
 
-- **关键文件**：`frontend/src/components/workspace/BacklinksPanel.svelte`、`backend/apps/desktop/src/workspace_ops/backlinks.rs:16`
+- **关键文件**：`frontend/src/components/workspace/BacklinksPanel.svelte`、`crates/markpure/src/workspace_ops/backlinks.rs:16`
 - **IPC**：`get_backlinks(page, workspace_path)`
 - **参考**：主流笔记应用的反链面板
 
@@ -150,7 +150,7 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 `TagPanel.svelte` 在侧栏聚合所有 `#tag`（含搜索过滤、debounced 300ms 刷新）；后端遍历 workspace + `extract_tags` 聚合；点击标签 → 过滤 workspace search。
 
-- **关键文件**：`frontend/src/components/workspace/TagPanel.svelte`、`backend/apps/desktop/src/workspace_ops/workspace_scans.rs:65`
+- **关键文件**：`frontend/src/components/workspace/TagPanel.svelte`、`crates/markpure/src/workspace_ops/workspace_scans.rs:65`
 - **IPC**：`get_workspace_tags`
 - **标签嵌套**：用 `/` 分层（如 `#project/foo`）
 
@@ -171,7 +171,7 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 工作区内 `.markpure/styles/*.css` 启动时自动加载并注入 `<style>`；运行时监听文件变更热重载；CSS 变量优先级 **workspace > user > builtin**。
 
-- **关键文件**：`frontend/src/app/App.svelte:28,123,1544-1580`、`backend/apps/desktop/src/workspace_ops/workspace_scans.rs:185-203`
+- **关键文件**：`frontend/src/app/App.svelte:28,123,1544-1580`、`crates/markpure/src/workspace_ops/workspace_scans.rs:185-203`
 - **IPC**：`load_workspace_styles`
 - **参考**：主流编辑器的工作区自定义样式
 
@@ -179,7 +179,7 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 配置 `workspace_roots: Vec<WorkspaceRoot>` 支持多个根目录；`WorkspaceRootTabs.svelte` 在 FileTree 顶部显示 root 切换 pill；跨根搜索 / 书签 / Tab 持久化（`rebind_tabs_to_workspace_roots`）。
 
-- **关键文件**：`frontend/src/stores/workspace.svelte.ts`、`frontend/src/components/workspace/WorkspaceRootTabs.svelte`、`backend/crates/core-lib/src/workspace_root.rs`、`backend/crates/core-lib/src/tab.rs:21`
+- **关键文件**：`frontend/src/stores/workspace.svelte.ts`、`frontend/src/components/workspace/WorkspaceRootTabs.svelte`、`crates/mt_core/src/workspace_root.rs`、`crates/mt_core/src/tab.rs:21`
 - **命令**：命令面板 `file.set_active_workspace_root`
 - **参考**：主流编辑器的多根工作区
 
@@ -198,14 +198,14 @@ QuickSwitcher `Cmd+P` 模态补全文件；Wiki 链接 `[[` 触发 suggestion，
 
 Markdown → HTML → PDF（`headless_chrome` 驱动内嵌 Chromium），保留主题样式；处理图片路径（workspace 相对路径转绝对）；字体子集化；支持页眉页脚 / 页码。
 
-- **关键文件**：`backend/crates/export/src/pdf.rs`
+- **关键文件**：`crates/export/src/pdf.rs`
 - **macOS 字体**：硬编码 Helvetica 路径（已知限制）
 
 ### 3.2 PNG 图片导出 — P1-8（2026-06-13）✅
 
 复用应用内 wry WebView 渲染：`html-to-image` 离屏 DOM 快照 → data URL → base64 → Rust 端 PNG 字节校验（image 0.25 解码）→ 写盘。零 Rust 新渲染依赖，KaTeX / Mermaid / CM6 高亮 / workspace 图片自动通过 DOM 继承。
 
-- **关键文件**：`backend/crates/export/src/png.rs`、`backend/apps/desktop/src/export_ops.rs`、`frontend/src/editor/commands/pngExport.ts`
+- **关键文件**：`crates/export/src/png.rs`、`crates/markpure/src/export_ops.rs`、`frontend/src/editor/commands/pngExport.ts`
 - **依赖**：`html-to-image ^1.11`（前端 ~50KB gzip）
 - **触发方式**：File ▸ Export ▸ PNG
 - **已知限制**：依赖编辑器实例存在，空文档 / 无 ProseMirror 时跳过；暂未做按章节切多张 PNG
@@ -226,7 +226,7 @@ Quick-insert 提供 PlantUML 项，插入 `language: 'plantuml'` 的 fenced code
 
 `AppConfig.editor.auto_save_interval`（默认 X 秒）触发 `saveFile` IPC；条件：当前 tab 已绑定文件路径（未保存的文件不自动保存，避免覆盖空文件）；编辑停止 N 秒后防抖触发；`StatusBar.svelte` 中 `saving` 状态脉冲显示。
 
-- **关键文件**：`frontend/src/app/App.svelte`、`backend/crates/core/src/config.rs:44`
+- **关键文件**：`frontend/src/app/App.svelte`、`crates/core/src/config.rs:44`
 - **触发条件**：编辑停顿时 + tab 已绑定路径
 
 ### 4.2 大文档虚拟化 — P2-6（2026-06-13）✅
@@ -245,7 +245,7 @@ Quick-insert 提供 PlantUML 项，插入 `language: 'plantuml'` 的 fenced code
 
 macOS 通过 `objc2-app-kit::NSSpellChecker` 调用系统拼写检查（零字节体积成本，CJK + 英文均高质量）；Windows / Linux 仅英文 fallback。500ms 防抖；DecorationSet + `tr.mapping` fast-path；App.svelte 全局 `contextmenu` 监听命中 `.spell-error` 弹出候选词菜单（候选词 + Ignore Once）。
 
-- **关键文件**：`backend/crates/spellcheck/`（拆 `types.rs` + `english.rs` + `lib.rs` + `macos.rs`）、`frontend/src/plugins/spellcheck.ts`、`frontend/src/extensions/editing/spellcheck-extension.ts`、`frontend/src/stores/spellcheck.svelte.ts`
+- **关键文件**：`crates/spellcheck/`（拆 `types.rs` + `english.rs` + `lib.rs` + `macos.rs`）、`frontend/src/plugins/spellcheck.ts`、`frontend/src/extensions/editing/spellcheck-extension.ts`、`frontend/src/stores/spellcheck.svelte.ts`
 - **配置**：`AppConfig.spellcheck_enabled`（macOS 默认 true）+ `AppConfig.spellcheck_language`
 - **已知限制**："Add to Dictionary" 菜单项暂未持久化；1MB 以上文档跳过检查；Windows / Linux 仅英文
 
@@ -257,13 +257,13 @@ macOS 通过 `objc2-app-kit::NSSpellChecker` 调用系统拼写检查（零字�
 
 存储位置 `~/.config/markpure/snippets/*.md`；启动时缓存到 `snippetCache`；命令面板 `insert.snippet` 模态选择器；变量支持 `{{date}}` / `{{time}}` / `{{uuid}}`。
 
-- **关键文件**：`backend/apps/desktop/src/workspace_ops/workspace_scans.rs:135-180`（`cmd_list_snippets`）、`frontend/src/editor/commands/workspace.ts:408-413`
+- **关键文件**：`crates/markpure/src/workspace_ops/workspace_scans.rs:135-180`（`cmd_list_snippets`）、`frontend/src/editor/commands/workspace.ts:408-413`
 - **i18n**：`snippet.empty` 三语完整翻译
 - **参考**：主流编辑器的代码片段与模板
 
 ### 6.2 自定义主题导入 / 导出 ✅
 
-JSON 格式主题存储在 `~/.config/markpure/themes/`；通过 `backend/crates/core-lib/src/theme.rs` 模块管理；7 个内置主题（Light、theme-dark、theme-one-dark、theme-graphite、theme-ulysses、theme-material-dark + theme-默认）之外可任意添加。
+JSON 格式主题存储在 `~/.config/markpure/themes/`；通过 `crates/mt_core/src/theme.rs` 模块管理；7 个内置主题（Light、theme-dark、theme-one-dark、theme-graphite、theme-ulysses、theme-material-dark + theme-默认）之外可任意添加。
 
 - **关键 IPC**：`get_themes` / `import_theme` / `export_theme` / `delete_theme`
 - **安全**：`validate_theme_id()` 校验 ID；`delete_custom_theme()` 用 `canonicalize` 防止越界
@@ -279,7 +279,7 @@ JSON 格式主题存储在 `~/.config/markpure/themes/`；通过 `backend/crates
 多根：`paths` 参数逐根执行合并。后端复用 `search::replace_in_files` /
 `search::preview_replace`（含 CRLF 保留、同行多处匹配）。
 
-- **关键文件**：`backend/apps/desktop/src/export_ops.rs`、
+- **关键文件**：`crates/markpure/src/export_ops.rs`、
   `frontend/src/components/workspace/WorkspaceSearch.svelte`、
   `frontend/src/components/workspace/WorkspaceReplacePanel.svelte`（预览子面板）、
   `frontend/src/editor/commands/export.ts`

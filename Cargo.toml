@@ -1,20 +1,20 @@
 [workspace]
 members = [
-    "backend/apps/desktop",
+    "crates/markpure",
     # 端到端测试驱动器：依赖 gpui-kit/test-support，CI 的单测 job 用 --exclude 排除，
     # 避免把 GPUI 栈按另一组 feature 再优化编译一遍。
-    "backend/apps/e2e",
-    "backend/crates/core-lib",
-    "backend/crates/fs",
-    "backend/crates/markdown",
-    "backend/crates/export",
-    "backend/crates/search",
-    "backend/crates/bookmark",
-    "backend/crates/assets",
-    "backend/crates/spellcheck",
-    "backend/crates/vim",
-    "backend/crates/typeset",
-    "backend/crates/editor",
+    "crates/mp_e2e",
+    "crates/mt_core",
+    "crates/fs",
+    "crates/markdown",
+    "crates/export",
+    "crates/search",
+    "crates/bookmark",
+    "crates/assets",
+    "crates/spellcheck",
+    "crates/mp_vim",
+    "crates/mp_typeset",
+    "crates/mp_editor",
 ]
 resolver = "2"
 
