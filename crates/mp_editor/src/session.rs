@@ -94,6 +94,17 @@ impl TabSession {
         &self.parsed
     }
 
+    /// 切换软换行渲染模式并强制重解析。旧实现只改配置不动 `parsed_rev`，
+    /// 已开标签一直沿用旧解析，开关永远不生效。
+    pub fn set_soft_breaks(&mut self, enabled: bool) {
+        if self.soft_breaks == enabled {
+            return;
+        }
+        self.soft_breaks = enabled;
+        // revision 不变，把缓存版本号错开迫使下一次 `ensure_parsed` 重跑。
+        self.parsed_rev = self.document.revision().wrapping_add(1);
+    }
+
     /// 记录一次快照到分支撤销树（若文档与当前分支树节点相同或 1000ms 内连续输入则节流）。
     pub fn commit_snapshot(&mut self, ts_ms: u64) {
         self.last_edit_ms = ts_ms;

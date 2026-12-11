@@ -220,7 +220,17 @@ fn render_general_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) ->
         ))
         .child(setting_row(
             win.tr("settings.soft_breaks", "Soft Line Breaks").to_string(),
-            toggle_pill("opt-soft", win.config.editor.soft_breaks, t, cx.listener(|this, _, _, cx| { this.config.editor.soft_breaks = !this.config.editor.soft_breaks; this.mark_settings_saved(); cx.notify(); })),
+            toggle_pill("opt-soft", win.config.editor.soft_breaks, t, cx.listener(|this, _, _, cx| {
+                this.config.editor.soft_breaks = !this.config.editor.soft_breaks;
+                this.mark_settings_saved();
+                // 所有已开标签按新模式重解析并清排版缓存，开关立即生效。
+                let on = this.config.editor.soft_breaks;
+                for tab in this.manager.tabs.iter_mut() {
+                    tab.set_soft_breaks(on);
+                }
+                this.layout_cache.clear();
+                cx.notify();
+            })),
             t,
         ))
 }

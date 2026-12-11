@@ -427,8 +427,17 @@ pub(crate) fn parse_document_impl(
             }
             Event::SoftBreak => {
                 if let Some(b) = ensure_inline(&mut stack, &range) {
-                    let ch = if soft_breaks { "\n" } else { " " };
-                    b.push_generated(ch, range.start, b.style, InlineExtra::None);
+                    if soft_breaks {
+                        // 「软换行」模式：当真实换行渲染（所见即所得与源码一致）。
+                        b.push_generated("\n", range.start, b.style, InlineExtra::None);
+                    } else {
+                        // 严格 CommonMark：软换行折成空格，但画一个可见的
+                        // ↵ 符号，否则换行在 WYSIWYG 里不可见。
+                        let mut st = b.style;
+                        st.soft_break = true;
+                        b.push_generated("↵", range.start, st, InlineExtra::None);
+                        b.push_generated(" ", range.start, b.style, InlineExtra::None);
+                    }
                 }
             }
             Event::HardBreak => {

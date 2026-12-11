@@ -137,6 +137,31 @@ pub fn layout_inline_with_bold(
             continue;
         }
 
+        // 软换行符号（soft_breaks=false）：可见的 ↵ 弱化符号 + 折成空格。
+        // 独立绘制不与相邻文本合并塑形，颜色弱化；光标可落在其源位置。
+        if word.iter().all(|t| t.style.soft_break) {
+            flush_run(&mut pending_run, &mut fg_items);
+            flush_pill(&mut pending_pill, &mut bg_items, theme);
+            let tok = &word[0];
+            let sb = content.source_base + content.map.source_of(tok.byte_start).unwrap_or(0);
+            let glyph_size = base_size * 0.8;
+            let w = measurer.measure_width("↵", FontRole::Prose, glyph_size);
+            fg_items.push(DisplayItem::TextRun {
+                x,
+                y: y + base_size * 0.18,
+                height: line_h,
+                text: tok.text.clone(),
+                role: FontRole::Prose,
+                size: glyph_size,
+                color: base_color.with_alpha(0.45),
+                underline: false,
+                strike: false,
+            });
+            anchors.push(CaretAnchor { source_byte: sb, x, y, h: line_h });
+            x += w + measurer.measure_width(" ", FontRole::Prose, base_size);
+            continue;
+        }
+
         if word.iter().all(|t| t.style.math) && !word[0].style.marker {
             flush_run(&mut pending_run, &mut fg_items);
             flush_pill(&mut pending_pill, &mut bg_items, theme);

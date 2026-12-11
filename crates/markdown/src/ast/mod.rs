@@ -71,6 +71,10 @@ pub struct InlineStyle {
     pub math: bool,
     pub marker: bool,
     pub preedit: bool,
+    /// 段落内的软换行符号：`soft_breaks=false` 时排版层画成可见的 `↵`
+    /// （弱化色），`true` 时画成真实折行。旧实现两种情况都渲染成空格，
+    /// 换行在所见即所得里完全不可见。
+    pub soft_break: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]

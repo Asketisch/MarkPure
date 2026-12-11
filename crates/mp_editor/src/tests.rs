@@ -221,3 +221,45 @@ fn test_vim_dispatch_and_live_reveal_override() {
     assert!(out_u.trigger_undo);
     assert_eq!(tab.document.text_normalized(), "hello **world** text\n");
 }
+
+/// 软换行渲染语义：
+/// - `soft_breaks=false`（严格模式）：展示文本含可见的 ↵ 符号，且带
+///   `soft_break` 样式——所见即所得里换行不再是一个看不见的空格；
+/// - `soft_breaks=true`：软换行当真实换行渲染；
+/// - `set_soft_breaks` 切换后必须强制重解析（旧实现只改配置，已开
+///   标签永远沿用旧解析，开关不生效）。
+#[test]
+fn soft_break_rendering_and_live_toggle() {
+    let md = "第一行\n第二行\n";
+
+    // 严格模式：软换行 → 可见 ↵ + 空格。
+    let doc = markdown::ast::parse_document(md, false);
+    let markdown::ast::MdBlock::Paragraph(c) = &doc.blocks[0] else { panic!("paragraph") };
+    assert!(c.text.contains('↵'), "严格模式应有可见换行符号: {:?}", c.text);
+    assert!(
+        c.runs.iter().any(|r| r.style.soft_break),
+        "↵ 应带 soft_break 样式"
+    );
+
+    // 软换行模式：当真实换行渲染。
+    let doc = markdown::ast::parse_document(md, true);
+    let markdown::ast::MdBlock::Paragraph(c) = &doc.blocks[0] else { panic!("paragraph") };
+    assert!(c.text.contains('\n') && !c.text.contains('↵'), "软换行模式应是真实换行: {:?}", c.text);
+
+    // 开关即时生效：set_soft_breaks 后 ensure_parsed 必须重跑。
+    let mut tab = TabSession::from_document(
+        "t",
+        Document::from_content(md, None, mt_core::document::Encoding::Utf8),
+        false,
+        0,
+    );
+    let _ = tab.ensure_parsed();
+    tab.set_soft_breaks(true);
+    let text = &tab.ensure_parsed().blocks[0];
+    let markdown::ast::MdBlock::Paragraph(c) = text else { panic!("paragraph") };
+    assert!(!c.text.contains('↵'), "切换后应按新模式重解析: {:?}", c.text);
+    tab.set_soft_breaks(false);
+    let text = &tab.ensure_parsed().blocks[0];
+    let markdown::ast::MdBlock::Paragraph(c) = text else { panic!("paragraph") };
+    assert!(c.text.contains('↵'), "切回应恢复可见符号: {:?}", c.text);
+}

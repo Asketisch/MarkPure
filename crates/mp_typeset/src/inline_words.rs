@@ -74,6 +74,7 @@ pub(crate) fn split_into_words(content: &InlineContent) -> Vec<Vec<StyledToken>>
                     style.highlight |= run.style.highlight;
                     style.marker |= run.style.marker;
                 }
+                style.soft_break |= run.style.soft_break;
             }
         }
         tokens.push(StyledToken {
