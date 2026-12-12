@@ -48,6 +48,19 @@ pub struct Trace {
 }
 
 impl Trace {
+    /// 场景体 panic（普通 `assert!` / `unwrap` / 索引越界）：同样判为不通过。
+    ///
+    /// 通过与否只看 `failure`，所以 panic 必须落到这里——否则被 `catch_unwind`
+    /// 接住后场景会带着「通过」退出，断言形同虚设。
+    pub fn record_panic(&mut self, message: &str) {
+        if self.failure.is_none() {
+            self.failure = Some(Failure {
+                expected: "场景体正常跑完，不 panic".to_string(),
+                actual: message.to_string(),
+            });
+        }
+    }
+
     /// 断言不成立：记下期望与实际，并中止场景（fail-fast）。
     pub fn fail(&mut self, expected: impl Display, actual: impl Display) -> ! {
         let expected = expected.to_string();
@@ -62,6 +75,17 @@ pub fn show_bytes(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.replace('\r', "\\r"),
         Err(_) => format!("<non-UTF-8, {} bytes> {:02x?}", bytes.len(), &bytes[..bytes.len().min(96)]),
+    }
+}
+
+/// 取出 panic 负载里的人话（`assert!` / `assert_eq!` / `unwrap` 的消息）。
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        s.to_string()
+    } else {
+        "<未知 panic 负载>".to_string()
     }
 }
 
@@ -225,6 +249,33 @@ mod tests {
         assert!(diff.contains("  d"), "{diff}");
         // 不把完整公共尾巴（f）整段展开——末尾上下文限 2 行。
         assert!(!diff.contains("  f"), "尾部上下文应限制在两行: {diff}");
+    }
+
+    /// 场景体 panic 必须判失败；已有 `fail` 记录时不覆盖（第一条失败最有信息量）。
+    #[test]
+    fn scenario_panic_is_a_failure() {
+        let mut trace = Trace::default();
+        trace.record_panic("assertion failed");
+        assert_eq!(trace.failure.as_ref().map(|f| f.actual.as_str()), Some("assertion failed"));
+
+        let mut trace = Trace {
+            failure: Some(Failure { expected: "A".into(), actual: "B".into() }),
+            ..Default::default()
+        };
+        trace.record_panic("later panic");
+        assert_eq!(trace.failure.as_ref().map(|f| f.expected.as_str()), Some("A"));
+    }
+
+    #[test]
+    fn panic_payload_message_is_readable() {
+        let text = std::panic::catch_unwind(|| assert_eq!(2 + 2, 5, "{}", "算错了")).unwrap_err();
+        assert!(panic_message(text.as_ref()).contains("算错了"));
+        fn nothing() -> Option<()> {
+            None
+        }
+        let none = std::panic::catch_unwind(|| nothing().unwrap()).unwrap_err();
+        assert!(panic_message(none.as_ref()).contains("unwrap"));
+        assert_eq!(panic_message(&Box::new(42)), "<未知 panic 负载>");
     }
 
     #[test]

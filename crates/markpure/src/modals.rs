@@ -7,7 +7,7 @@ use crate::state::{MarkPureWindow, ModalKind, now_ms};
 use crate::theme_bridge::{mix_rgba, rgba_to_hsla};
 use crate::ui_chrome::{kbd_chip, mini_icon_btn, svg_icon};
 use crate::workspace_transitions::{WorkspaceIntent, apply as apply_workspace_intent};
-use crate::wysiwyg_canvas::{GpuiMeasurer, paint_display_items_standalone, pf};
+use crate::{wysiwyg_canvas::{paint_display_items_standalone, pf}, wysiwyg_measurer::GpuiMeasurer};
 use gpui_kit::{
     ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, canvas,

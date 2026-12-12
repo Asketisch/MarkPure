@@ -3,7 +3,7 @@
 use crate::theme_bridge::{mix_rgba, rgba_to_hsla};
 use gpui_kit::{
     App, ClickEvent, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, SharedString, Styled, Window,
+    ParentElement as _, SharedString, Styled, TestSupportExt as _, Window,
     component::{Icon, Sizable as _, button::{Button, ButtonVariants as _}, h_flex},
     div, px,
 };
@@ -36,16 +36,24 @@ pub fn icon_btn(
     } else {
         gpui_kit::transparent_black()
     };
-    Button::new(id.into())
-        .compact()
-        .ghost()
-        .w(px(28.0))
-        .h(px(28.0))
-        .rounded_md()
-        .bg(bg_base)
-        .icon(svg_icon(icon_name, 15.0, icon_col))
-        .tooltip(tooltip)
-        .on_click(on_click)
+    let button_id = id.into();
+    // `Button` 构建器本身不是可登记元素；外包一层 `<id>-hit` 容器登记给端到端
+    // 驱动器，点容器中心即命中按钮。
+    div()
+        .id(SharedString::from(format!("{button_id}-hit")))
+        .test_support()
+        .child(
+            Button::new(button_id)
+                .compact()
+                .ghost()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .bg(bg_base)
+                .icon(svg_icon(icon_name, 15.0, icon_col))
+                .tooltip(tooltip)
+                .on_click(on_click),
+        )
 }
 
 /// 紧凑 24×24 辅助图标按钮（用于侧边栏标题、标签新建、检视器关闭、顶底跳转等）。

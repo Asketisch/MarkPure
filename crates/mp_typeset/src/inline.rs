@@ -77,6 +77,9 @@ fn flush_pill(pending: &mut Option<PendingPill>, bg_items: &mut Vec<DisplayItem>
 }
 
 /// 将 `InlineContent` 排成带精确坐标与锚点的 `DisplayItem` / `HitRegion` / `CaretAnchor`。
+///
+/// `line_soft_breaks`：段内软换行各占一行（编辑视图）；`false` 时按 CommonMark
+/// 折成空格（预览与导出）。
 #[allow(clippy::too_many_arguments)]
 pub fn layout_inline(
     content: &InlineContent,
@@ -85,11 +88,12 @@ pub fn layout_inline(
     max_width: f32,
     base_size: f32,
     base_color: RgbaColor,
+    line_soft_breaks: bool,
     theme: &ResolvedTheme,
     measurer: &mut dyn TextMeasurer,
 ) -> (f32, Vec<DisplayItem>, Vec<HitRegion>, Vec<CaretAnchor>) {
     layout_inline_with_bold(
-        content, origin_x, origin_y, max_width, base_size, base_color, false, theme, measurer,
+        content, origin_x, origin_y, max_width, base_size, base_color, false, line_soft_breaks, theme, measurer,
     )
 }
 
@@ -103,6 +107,7 @@ pub fn layout_inline_with_bold(
     base_size: f32,
     base_color: RgbaColor,
     default_bold: bool,
+    line_soft_breaks: bool,
     theme: &ResolvedTheme,
     measurer: &mut dyn TextMeasurer,
 ) -> (f32, Vec<DisplayItem>, Vec<HitRegion>, Vec<CaretAnchor>) {
@@ -118,7 +123,12 @@ pub fn layout_inline_with_bold(
         return (line_h, fg_items, hits, anchors);
     }
 
-    let words = split_into_words(content);
+    let mut words = split_into_words(content);
+    if !line_soft_breaks {
+        // 预览 / 导出：软换行按 CommonMark 折成空格。解析层在 ↵ 记号后已发射
+        // 一个空格，这里只摘掉记号本身。
+        words.retain(|w| !w.iter().all(|t| t.style.soft_break));
+    }
     let mut x = origin_x;
     let mut y = origin_y;
     let max_right = origin_x + max_width.max(40.0);
@@ -126,7 +136,9 @@ pub fn layout_inline_with_bold(
     let mut pending_run: Option<PendingRun> = None;
     let mut pending_pill: Option<PendingPill> = None;
 
-    for word in words {
+    let mut wi = 0usize;
+    while let Some(word) = words.get(wi) {
+        wi += 1;
         if word.len() == 1 && word[0].text == "\n" {
             flush_run(&mut pending_run, &mut fg_items);
             flush_pill(&mut pending_pill, &mut bg_items, theme);
@@ -137,15 +149,15 @@ pub fn layout_inline_with_bold(
             continue;
         }
 
-        // 软换行符号（soft_breaks=false）：可见的 ↵ 弱化符号 + 折成空格。
-        // 独立绘制不与相邻文本合并塑形，颜色弱化；光标可落在其源位置。
+        // 软换行记号（soft_breaks=false 的解析产物）：另起一行，行尾留一个弱化的
+        // ↵，表示「这是软换行，严格 CommonMark 下导出为空格」。独立绘制不与相邻
+        // 文本合并塑形；光标可落在其源位置。
         if word.iter().all(|t| t.style.soft_break) {
             flush_run(&mut pending_run, &mut fg_items);
             flush_pill(&mut pending_pill, &mut bg_items, theme);
             let tok = &word[0];
             let sb = content.source_base + content.map.source_of(tok.byte_start).unwrap_or(0);
             let glyph_size = base_size * 0.8;
-            let w = measurer.measure_width("↵", FontRole::Prose, glyph_size);
             fg_items.push(DisplayItem::TextRun {
                 x,
                 y: y + base_size * 0.18,
@@ -158,7 +170,12 @@ pub fn layout_inline_with_bold(
                 strike: false,
             });
             anchors.push(CaretAnchor { source_byte: sb, x, y, h: line_h });
-            x += w + measurer.measure_width(" ", FontRole::Prose, base_size);
+            // 记号后由解析层发射的空格只服务于折成一行；逐行显示时摘掉，免得落到行首。
+            if words.get(wi).is_some_and(|n| n.len() == 1 && n[0].text == " ") {
+                wi += 1;
+            }
+            x = origin_x;
+            y += line_h;
             continue;
         }
 
@@ -182,7 +199,7 @@ pub fn layout_inline_with_bold(
             continue;
         }
 
-        let word_w = measure_word_width(&word, base_size, default_bold, measurer);
+        let word_w = measure_word_width(word, base_size, default_bold, measurer);
         if x > origin_x && x + word_w > max_right && !word.iter().all(|t| t.text == " ") {
             flush_run(&mut pending_run, &mut fg_items);
             flush_pill(&mut pending_pill, &mut bg_items, theme);

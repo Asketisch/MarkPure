@@ -6,7 +6,9 @@ pub use crate::state_types::{
 use crate::i18n_helpers::{default_ui_font, tr_fmt, tr_map, typeset_labels};
 use crate::welcome::welcome_document;
 use crate::theme_bridge::{apply_to_gpui, resolved_theme_hash};
-use crate::wysiwyg_canvas::{GpuiMeasurer, HitTarget, ImageOverlay};
+use crate::wysiwyg_canvas::{HitTarget, ImageOverlay};
+use crate::wysiwyg_gutter::{GUTTER_WIDTH, GutterNumber};
+use crate::wysiwyg_measurer::GpuiMeasurer;
 use gpui_kit::{
     AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, Window,
     component::input::{EditorState, InputEvent, InputState},
@@ -42,6 +44,8 @@ pub struct MarkPureWindow {
     pub last_images: Vec<ImageOverlay>,
     pub last_canvas_bounds: Option<Bounds<Pixels>>,
     pub last_caret_screen: Option<LayoutRect>,
+    /// 上一帧画出的行号栏（所见即所得画布）。
+    pub last_gutter: Vec<GutterNumber>,
     pub hovered_block: Option<usize>,
     pub active_image_hit: Option<Range<usize>>,
     pub active_table_hit: Option<(Range<usize>, usize, usize)>,
@@ -144,7 +148,9 @@ impl MarkPureWindow {
         let mut hub = WorkspaceHub::default();
         hub.sync_roots(config.workspace_roots(), 6, false);
 
-        let source_editor = cx.new(|cx| EditorState::new(window, cx).language("markdown"));
+        // 源码模式的行号栏由编辑器组件提供，同样受 `editor.line_numbers` 控制。
+        let source_editor =
+            cx.new(|cx| EditorState::new(window, cx).language("markdown").line_number(config.editor.line_numbers));
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr_map(&translations, "search.find_placeholder", "Find").to_string())
         });
@@ -283,6 +289,7 @@ impl MarkPureWindow {
             ws_regex: false,
             ws_case: false,
             ws_whole: false,
+            last_gutter: Vec::new(),
             column_drag_start: None,
             drag_select_anchor: None,
             focus_handle: cx.focus_handle(),
@@ -399,7 +406,20 @@ impl MarkPureWindow {
         }
     }
 
+    /// 编辑视图（所见即所得 / 分屏右半）的行号栏宽度；预览与关闭行号时为 0。
+    pub fn gutter_width(&self) -> f32 {
+        if self.config.editor.line_numbers && self.view_mode() != ViewMode::Preview {
+            GUTTER_WIDTH
+        } else {
+            0.0
+        }
+    }
+
     pub fn relayout_active_tab(&mut self, viewport_w: f32, window: &Window) {
+        let gutter_width = self.gutter_width();
+        // 编辑视图里段内软换行各占一行，回车才看得到换行、行号才逐行对应；
+        // 预览保持 CommonMark 的折叠。
+        let line_soft_breaks = self.view_mode() != ViewMode::Preview;
         let Some(tab) = self.manager.active_tab_mut() else {
             self.laid_doc = LaidDocument::default();
             return;
@@ -423,6 +443,8 @@ impl MarkPureWindow {
             live_override: ov,
             folded_headings: &tab.folded_headings,
             labels,
+            gutter_width,
+            line_soft_breaks,
         };
         self.laid_doc = layout_document(&tab.parsed, &opts, &mut self.layout_cache, &mut measurer);
         if self.typewriter_mode {

@@ -4697,6 +4697,7 @@ dependencies = [
  "markdown 0.2.0",
  "markpure",
  "mp_editor",
+ "mp_typeset",
  "mt_core",
  "search",
  "serde",

@@ -62,6 +62,8 @@ proptest! {
             live_override: None,
             folded_headings: &folded,
             labels: mp_typeset::TypesetLabels::default(),
+            gutter_width: 0.0,
+            line_soft_breaks: false,
         };
         let laid = layout_document(&doc, &opts, &mut cache, &mut ApproxMeasurer);
         if let Some((x, y, h)) = laid.byte_to_point(pos) {

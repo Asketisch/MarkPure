@@ -15,6 +15,8 @@
 | **表格往返（Table round-trip）** | parse → render → parse 后列数与单元格不变的保证；`\|` 转义是 invariant 的一部分。 |
 | **文件变更判定（Change decision）** | OS 通知 → 受影响根/文档的翻译；路径规范化与用户拼写成对出现。 |
 | **图片摄取（Image ingest）** | 任意来源图片 → 规范化字节 + MIME + 安全文件名。 |
+| **行号栏（Gutter）** | 所见即所得画布左侧的行号列。行号一律是**源码行号**（与状态栏 `Ln`、源码模式同源），不是另编的视觉行号；空行与纯语法行在排版里没有自己的行，行号跳号。 |
+| **软换行逐行显示（Line soft breaks）** | 编辑视图里段内软换行各占一行（行尾留 `↵` 记号），预览与导出按 CommonMark 折成空格。由 `TypesetOptions::line_soft_breaks` 选择，并参与排版缓存键。 |
 
 ## 深化模块（seam 一览）
 
@@ -35,6 +37,8 @@
 | **变更通知（Change notification）** | `crates/fs/src/watcher.rs` | OS 事件 → 受影响根/文档决策；FSEvents 与登记拼写是两个 adapter。 |
 | **图片摄取（Image ingest）** | `crates/assets/src/ingest.rs` | 数据 URL 剥离、base64 解码、magic-byte MIME 探测、安全命名；local/data-URI/remote 三 adapter，SSRF 分类可注入测试。 |
 | **持久化集合（PersistedStore）** | `crates/bookmark/src/store.rs` | 配置目录解析、原子写、损坏恢复、序列化、锁与 ID/时间戳；内存 adapter 供测试。 |
+| **行号归并（Gutter entries）** | `crates/mp_typeset/src/gutter.rs` | 排版块的锚点 → 每个视觉行一个源码行号：续行不编号、同行取最小行号、跨块单调递增。绘制在 desktop `wysiwyg_gutter.rs`，只负责画。 |
+| **排版缓存（Layout cache）** | `crates/mp_typeset/src/layout_cache.rs` | `(块哈希, 排版开关, 量化宽度, 主题哈希)` 四元组键、条目上限、超长文档离屏释放。新增排版开关必须进 `BlockFlags`。 |
 
 ## 已知历史 bug → 现在的测试
 
@@ -53,3 +57,9 @@
 - `#welcome` 标签折行把 `#` 与词拆开 → `inline_words.rs` 同 extra 词素不断行 + `tag_hashtag_stays_with_its_word`
 - 数学块 live 源码单行长串溢出、无行锚点 → `blocks.rs` 逐行绘制 + 逐行锚点
 - 数学重音（`\hat`/`\vec`/`\dot`）浮在字母上方 → `math/constructs.rs::layout_accent` 用字形顶近似
+- 所见即所得里回车后看不到换行（严格 CommonMark 下软换行被折成同一行）→ `typeset/src/lib.rs::soft_breaks_take_their_own_line_when_editing` + `inline_words` 分词不拆记号后的空格 + E2E `editing/line_numbers_follow_enter`
+- 所见即所得没有行号 / `editor.line_numbers` 配置无消费者 → `gutter.rs` 行号归并（`each_source_line_gets_its_own_number_when_soft_breaks_are_lines` 等）+ `gutter_width_reserves_space_on_the_left` + 同一 E2E 场景
+- 行内公式被逐字符拆词、页面显示成带 `^` 的 TeX 原文（「公式词自包含」修过头）→ `inline_words.rs::inline_math_is_one_word` + `punctuation_after_math_starts_a_new_word`、`lib.rs::inline_math_superscript_is_raised`、E2E `smoke/welcome_gallery` 断言展示文本不含 TeX 源码字符
+- PNG 导出遇到中文行内代码 / 代码块时其后文字全被推到无穷远（cosmic-text 泛型等宽族对中文回退字形步进为 `inf`）→ `export/src/raster.rs` 具名等宽字体 + `cjk_in_monospace_text_keeps_coordinates_finite`、`cjk_markdown_exports_a_decodable_png`
+- 端到端场景 panic 却报「通过」（只看 `trace.failure`）→ `mp_e2e/src/support/evidence.rs::scenario_panic_is_a_failure`、`panic_payload_message_is_readable`
+- 任意字节「读得出来就写得回去」的属性断言对有损解码不成立（随机失败）→ `fs/tests/properties.rs::prop_encoding_roundtrip_stable` 改为「写回成功则格式不变；被拒绝则文件逐字节不变」+ `lossy_big5_decode_is_refused_without_touching_the_file`

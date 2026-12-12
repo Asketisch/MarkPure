@@ -152,6 +152,8 @@ mod tests {
             live_override: None,
             folded_headings: &HashSet::new(),
             labels: TypesetLabels::default(),
+            gutter_width: 0.0,
+            line_soft_breaks: false,
         };
         tab.ensure_parsed();
         let laid = layout_document(&tab.parsed, &opts, &mut cache, &mut m);

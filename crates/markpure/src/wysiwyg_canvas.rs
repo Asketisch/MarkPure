@@ -1,79 +1,20 @@
-//! WYSIWYG 排版画布渲染器：GPUI `TextMeasurer`、`LaidDocument` 虚拟化绘制、波浪拼写线、视觉滚动条及多光标/Vim 光标绘制。
+//! WYSIWYG 排版画布渲染器：`LaidDocument` 虚拟化绘制、行号栏、波浪拼写线、视觉滚动条及多光标/Vim 光标绘制。
 
 use crate::theme_bridge::rgba_to_hsla;
+use crate::wysiwyg_gutter::{GutterFont, GutterNumber, paint_line_numbers};
+use crate::wysiwyg_measurer::role_to_font;
 use gpui_kit::{
-    App, Bounds, Corners, Edges, Font, FontStyle, FontWeight, PathBuilder, Pixels, Point,
-    SharedString, TextAlign, TextRun, Window, fill, font, point, px, quad,
+    App, Bounds, Corners, Edges, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun,
+    Window, fill, point, px, quad,
 };
 use mp_editor::{TabSession, secondary_cursor_count};
-use mp_typeset::{
-    DisplayItem, FontRole, HitKind, LaidDocument, LayoutRect, TextMeasurer, shed_offscreen,
-};
+use mp_typeset::{DisplayItem, HitKind, LaidDocument, LayoutRect, shed_offscreen};
 use mt_core::theme::{ResolvedTheme, RgbaColor};
 use spellcheck::SpellError;
 
 #[inline]
 pub fn pf(p: Pixels) -> f32 {
     f32::from(p)
-}
-
-pub fn role_to_font(role: FontRole, ui_family: &str, mono_family: &str) -> Font {
-    let mut f = match role {
-        FontRole::Mono => font(SharedString::from(mono_family.to_string())),
-        _ => font(SharedString::from(ui_family.to_string())),
-    };
-    match role {
-        FontRole::ProseBold => f.weight = FontWeight::BOLD,
-        FontRole::ProseItalic | FontRole::Math => f.style = FontStyle::Italic,
-        FontRole::ProseBoldItalic => {
-            f.weight = FontWeight::BOLD;
-            f.style = FontStyle::Italic;
-        }
-        FontRole::Prose | FontRole::Mono => {}
-    }
-    f
-}
-
-/// 基于 GPUI `Window::text_system` 的精确文字宽度度量和行高回调。
-pub struct GpuiMeasurer<'a> {
-    pub window: &'a Window,
-    pub ui_family: String,
-    pub mono_family: String,
-}
-
-impl<'a> TextMeasurer for GpuiMeasurer<'a> {
-    fn measure_width(&mut self, text: &str, role: FontRole, size: f32) -> f32 {
-        if text.is_empty() {
-            return 0.0;
-        }
-        let clean = if text.contains('\n') {
-            text.replace('\n', " ")
-        } else {
-            text.to_string()
-        };
-        let f = role_to_font(role, &self.ui_family, &self.mono_family);
-        let run = TextRun {
-            len: clean.len(),
-            font: f,
-            color: gpui_kit::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped = self
-            .window
-            .text_system()
-            .shape_line(SharedString::from(clean), px(size), &[run], None);
-        shaped.width().into()
-    }
-
-    fn line_height(&mut self, role: FontRole, size: f32) -> f32 {
-        let factor = match role {
-            FontRole::Mono => 1.48,
-            _ => 1.62,
-        };
-        (size * factor).round().max(size + 6.0)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +35,8 @@ pub struct CanvasPaintOutput {
     pub hits: Vec<HitTarget>,
     pub images: Vec<ImageOverlay>,
     pub caret_screen_rect: Option<LayoutRect>,
+    /// 本帧画出的行号（源码行号 + 屏幕矩形）。
+    pub gutter: Vec<GutterNumber>,
 }
 
 /// 独立绘制一组 `DisplayItem`（供 Mermaid 缩放预览等独立画布复用）。
@@ -125,6 +68,7 @@ pub fn paint_wysiwyg_document(
     vim_enabled: bool,
     spell_errors: &[SpellError],
     hovered_block: Option<usize>,
+    gutter_font: Option<GutterFont>,
     window: &mut Window,
     cx: &mut App,
 ) -> CanvasPaintOutput {
@@ -144,7 +88,7 @@ pub fn paint_wysiwyg_document(
         .unwrap_or(0);
 
     // 1. 分块绘制可见区内的 DisplayItem
-    for bi in visible {
+    for bi in visible.clone() {
         let block = &laid.blocks[bi];
         if block.shed {
             continue;
@@ -153,8 +97,9 @@ pub fn paint_wysiwyg_document(
         let is_active_block =
             active_caret_byte >= block.source_range.start && active_caret_byte <= block.source_range.end;
 
-        // 仅在鼠标悬停块时在最左侧安全区绘制精致 6 点把手（绝不遮挡标题折叠箭头）
-        if hovered_block == Some(bi) && laid.content_left >= 40.0 {
+        // 仅在鼠标悬停块时在最左侧安全区绘制精致 6 点把手（绝不遮挡标题折叠箭头，
+        // 也不压行号栏）
+        if hovered_block == Some(bi) && laid.content_left >= 40.0 && gutter_font.is_none() {
             let grip_col = rgba_to_hsla(theme.text_secondary.with_alpha(0.35));
             for r in 0..3 {
                 for c in 0..2 {
@@ -193,10 +138,26 @@ pub fn paint_wysiwyg_document(
         }
     }
 
-    // 2. 绘制拼写检查红波浪线
+    // 2. 行号栏：源码行号，与状态栏 `Ln` 同一套；预览与关闭行号时不画。
+    let gutter = match gutter_font {
+        Some(font_spec) => {
+            let line_of = |byte: usize| tab.document.byte_to_line(byte) + 1;
+            let active_line = tab
+                .selection
+                .primary_position()
+                .map(|c| tab.document.char_to_line(c) + 1)
+                .unwrap_or(0);
+            paint_line_numbers(
+                laid, visible, bounds, scroll_y, &line_of, active_line, &font_spec, theme, window, cx,
+            )
+        }
+        None => Vec::new(),
+    };
+
+    // 3. 绘制拼写检查红波浪线
     paint_spellcheck_squiggles(laid, spell_errors, origin_x, origin_y, window);
 
-    // 3. 绘制精确单行/多行选区高亮与多光标/Vim 光标
+    // 4. 绘制精确单行/多行选区高亮与多光标/Vim 光标
     let mut caret_screen_rect = None;
     for (idx, sel) in tab.selection.ranges.iter().enumerate() {
         let from_b = tab.document.char_to_byte(sel.from());
@@ -269,7 +230,7 @@ pub fn paint_wysiwyg_document(
         }
     }
 
-    // 4. 绘制右侧极简视觉滚动条滑块
+    // 5. 绘制右侧极简视觉滚动条滑块
     if laid.total_height > view_h + 4.0 && view_h > 40.0 {
         let ratio = (view_h / laid.total_height).clamp(0.06, 1.0);
         let thumb_h = (view_h * ratio).max(32.0);
@@ -293,6 +254,7 @@ pub fn paint_wysiwyg_document(
         hits,
         images,
         caret_screen_rect,
+        gutter,
     }
 }
 

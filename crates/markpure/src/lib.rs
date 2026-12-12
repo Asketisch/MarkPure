@@ -24,9 +24,11 @@ pub mod theme_bridge;
 pub mod toolbar;
 pub mod ui_chrome;
 pub mod welcome;
+pub mod wysiwyg_gutter;
 pub mod wysiwyg_hits;
 pub mod workspace_transitions;
 pub mod wysiwyg_canvas;
+pub mod wysiwyg_measurer;
 
 pub fn app_title() -> &'static str {
     "MarkPure"

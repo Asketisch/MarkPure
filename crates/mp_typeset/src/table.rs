@@ -70,6 +70,7 @@ pub fn layout_table(
                 cell_size,
                 theme.text,
                 is_header,
+                false,
                 theme,
                 measurer,
             );
@@ -134,6 +135,7 @@ pub fn layout_table(
                     cell_size,
                     theme.text,
                     is_header,
+                    false,
                     theme,
                     measurer,
                 );

@@ -7,6 +7,7 @@ use crate::state::{DividerKind, EditorPopup, MarkPureWindow, now_ms};
 use crate::theme_bridge::rgba_to_hsla;
 use crate::ui_chrome::{mini_icon_btn, v_resize_handle};
 use crate::wysiwyg_canvas::{paint_wysiwyg_document, pf, screen_pt_to_doc};
+use crate::wysiwyg_gutter::GutterFont;
 use crate::wysiwyg_hits::handle_hit_action;
 use gpui_kit::{
     Context, ElementInputHandler, InteractiveElement as _, IntoElement, MouseButton,
@@ -42,8 +43,12 @@ pub fn render_editor_pane(
             // 多行编辑器外框默认 h_auto，会塌缩到 rows(2) 行的最小高度；
             // 父容器高度是确定的，这里显式撑满。
             // appearance(false) 去掉内边距与边框/圆角，让源码填满整个编辑区。
+            // `source-editor` 作用域：源码编辑器的输入框与侧栏 / 检查器的输入框
+            // 同名（`input-state`），端到端驱动器要在这个作用域里定位它。
             root = root.child(
                 div()
+                    .id("source-editor")
+                    .test_support()
                     .flex_1()
                     .h_full()
                     .child(Editor::new(&win.source_editor).h_full().appearance(false)),
@@ -204,6 +209,11 @@ fn render_wysiwyg_stage(
                 let tab = this.manager.active_tab().cloned()?;
                 let ui_fam = default_ui_font().to_string();
                 let mono_fam = this.config.editor.font_family.clone();
+                // 行号栏只在编辑视图画（预览是阅读视图）；字体与正文同源、按比例缩小。
+                let gutter_font = (!read_only && this.config.editor.line_numbers).then(|| GutterFont {
+                    family: ui_fam.as_str(),
+                    base_size: (this.config.editor.font_size as f32).clamp(11.0, 32.0),
+                });
                 let paint_out = paint_wysiwyg_document(
                     bounds,
                     tab.scroll_y,
@@ -216,12 +226,14 @@ fn render_wysiwyg_stage(
                     this.config.vim_mode && !read_only,
                     &this.spell_errors,
                     this.hovered_block,
+                    gutter_font,
                     window,
                     cx,
                 );
                 this.last_paint_hits = paint_out.hits.clone();
                 this.last_images = paint_out.images.clone();
                 this.last_caret_screen = paint_out.caret_screen_rect;
+                this.last_gutter = paint_out.gutter.clone();
                 Some(paint_out)
             });
         },

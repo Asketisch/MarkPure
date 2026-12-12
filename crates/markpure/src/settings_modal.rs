@@ -219,6 +219,18 @@ fn render_general_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) ->
             t,
         ))
         .child(setting_row(
+            win.tr("settings.line_numbers", "Line Numbers").to_string(),
+            toggle_pill("opt-lnum", win.config.editor.line_numbers, t, cx.listener(|this, _, w, cx| {
+                let on = !this.config.editor.line_numbers;
+                this.config.editor.line_numbers = on;
+                this.mark_settings_saved();
+                // 源码模式的行号栏由编辑器组件提供，同步它的开关；所见即所得下一帧重排版即可。
+                this.source_editor.update(cx, |s, cx| s.set_line_number(on, w, cx));
+                cx.notify();
+            })),
+            t,
+        ))
+        .child(setting_row(
             win.tr("settings.soft_breaks", "Soft Line Breaks").to_string(),
             toggle_pill("opt-soft", win.config.editor.soft_breaks, t, cx.listener(|this, _, _, cx| {
                 this.config.editor.soft_breaks = !this.config.editor.soft_breaks;
@@ -461,8 +473,10 @@ fn toggle_pill(
     t: &mt_core::theme::ResolvedTheme,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
+    // test_support：开关可被端到端驱动器按 id 观测与点击。
     div()
         .id(id)
+        .test_support()
         .w(px(36.0))
         .h(px(20.0))
         .p_0p5()

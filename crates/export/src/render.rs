@@ -51,6 +51,9 @@ pub fn render_markdown_to_png_bytes(
         live_override: None,
         folded_headings: &folded,
         labels: TypesetLabels::default(),
+        // 导出是阅读产物：不设行号栏，软换行按 CommonMark 折成空格（不画编辑记号）。
+        gutter_width: 0.0,
+        line_soft_breaks: false,
     };
     let laid = layout_document(&doc, &opts, &mut cache, &mut measurer);
     let groups: Vec<(&[mp_typeset::DisplayItem], f32, f32)> = laid

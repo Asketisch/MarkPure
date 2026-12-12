@@ -64,7 +64,7 @@ mod tests {
     fn welcome_gallery_covers_all_capabilities() {
         for locale in ["zh-CN", "en", "ja"] {
             let doc = parse_document(welcome_document(locale), false);
-            let has = |p: &dyn Fn(&MdBlock) -> bool| doc.blocks.iter().any(|x| p(x));
+            let has = |p: &dyn Fn(&MdBlock) -> bool| doc.blocks.iter().any(p);
 
             // 五种 callout 与全部 8 类纯 Rust 矢量 Mermaid 图型、≥3 个数学块。
             let (callouts, mermaids, math_blocks) = gallery_signature(locale);
@@ -81,7 +81,7 @@ mod tests {
             assert!(has(&|x| matches!(x, MdBlock::Table { .. })), "{locale}: 表格");
             assert!(has(&|x| matches!(x, MdBlock::CodeBlock { is_mermaid: false, lang: Some(_), .. })), "{locale}: 高亮代码块");
             assert!(
-                (1..=6).all(|lv| has(&|x| matches!(x, MdBlock::Heading { level, .. } if u8::from(*level) == lv))),
+                (1..=6).all(|lv| has(&|x| matches!(x, MdBlock::Heading { level, .. } if *level == lv))),
                 "{locale}: 标题层级"
             );
             assert!(

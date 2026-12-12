@@ -1,4 +1,4 @@
-//! 顶层块排版调度、增量哈希缓存与超长文档离屏显示项释放。
+//! 顶层块排版调度：内容列几何、逐块排版与缓存查询。
 
 pub use crate::blocks_extra::TypesetLabels;
 use crate::blocks_extra::{
@@ -11,17 +11,15 @@ use crate::items::{
     CaretAnchor, DisplayItem, FontRole, HitKind, HitRegion, LaidBlock, LaidDocument, LayoutRect,
     OutlineEntry, TextMeasurer,
 };
+use crate::layout_cache::{BlockFlags, LayoutCache, cache_key};
 use crate::math::typeset_math;
 use crate::mermaid::layout_mermaid;
 use crate::table::layout_table;
 use markdown::ast::{MarkdownDoc, MdBlock};
 use mt_core::config::TextWidth;
 use mt_core::theme::ResolvedTheme;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ops::Range;
-
-/// 超过该块数后，视口外较远块的 `DisplayItem` 将被按需释放以控制内存。
-pub const SHED_BLOCKS: usize = 512;
 
 /// 处于光标焦点中的局部覆写块（用于实现源码揭示与 IME 预编辑）。
 #[derive(Debug, Clone)]
@@ -39,26 +37,11 @@ pub struct TypesetOptions<'a> {
     pub live_override: Option<LiveBlockOverride>,
     pub folded_headings: &'a HashSet<usize>,
     pub labels: TypesetLabels<'a>,
-}
-
-/// 跨帧排版缓存：按 `(block_hash, 量化宽度, theme_hash)` 记忆未改动块。
-#[derive(Debug, Default)]
-pub struct LayoutCache {
-    entries: HashMap<(u64, u32, u64), LaidBlock>,
-}
-
-impl LayoutCache {
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
+    /// 行号栏宽度（像素），`0.0` 表示不设行号栏。只影响内容列的水平留白。
+    pub gutter_width: f32,
+    /// 段内软换行是否各占一行（编辑视图；行尾画软换行记号）。`false` 时按
+    /// CommonMark 折成空格（预览与导出）。
+    pub line_soft_breaks: bool,
 }
 
 pub fn layout_document(
@@ -72,8 +55,21 @@ pub fn layout_document(
         TextWidth::Wide => 1080.0,
         TextWidth::Full => (opts.viewport_width - 64.0).max(240.0),
     };
-    let content_width = (opts.viewport_width - 64.0).clamp(240.0, max_col);
-    let content_left = ((opts.viewport_width - content_width) * 0.5).max(32.0);
+    // 水平留白：左右各 32。设行号栏时左侧再加栏宽，内容在余下的可用区里居中。
+    let (content_width, content_left) = if opts.gutter_width > 0.0 {
+        let pad_l = 32.0 + opts.gutter_width;
+        let avail = (opts.viewport_width - pad_l - 32.0).max(0.0);
+        let cap = match opts.text_width {
+            TextWidth::Standard => 780.0,
+            TextWidth::Wide => 1080.0,
+            TextWidth::Full => avail.max(240.0),
+        };
+        let w = avail.clamp(240.0, cap);
+        (w, pad_l + ((avail - w) * 0.5).max(0.0))
+    } else {
+        let w = (opts.viewport_width - 64.0).clamp(240.0, max_col);
+        (w, ((opts.viewport_width - w) * 0.5).max(32.0))
+    };
     let width_key = content_width.round() as u32;
 
     let pre_outline: Vec<(u8, String, usize)> = doc
@@ -88,8 +84,8 @@ pub fn layout_document(
         })
         .collect();
 
-    if cache.entries.len() > 4096 {
-        cache.entries.clear();
+    if cache.is_crowded() {
+        cache.clear();
     }
 
     let mut laid_blocks = Vec::with_capacity(doc.blocks.len());
@@ -134,30 +130,17 @@ pub fn layout_document(
         let active_block = live_match.map(|ov| &ov.block).unwrap_or(raw_block);
         let is_folded = opts.folded_headings.contains(&bi);
 
-        let key = (b_hash ^ (is_folded as u64), width_key, opts.theme_hash);
-        let mut laid = if !is_live && !matches!(active_block, MdBlock::TocPlaceholder(_)) {
-            if let Some(hit) = cache.entries.get(&key) {
-                hit.clone()
-            } else {
-                let built = layout_top_block(
-                    bi,
-                    active_block,
-                    &range,
-                    start_line,
-                    b_hash,
-                    is_live,
-                    is_folded,
-                    content_width,
-                    opts.base_size,
-                    opts.theme,
-                    &opts.labels,
-                    &pre_outline,
-                    measurer,
-                );
-                cache.entries.insert(key, built.clone());
-                built
-            }
-        } else {
+        // 光标揭示块与目录占位符随光标 / 大纲变化，不进缓存。
+        let cacheable = !is_live && !matches!(active_block, MdBlock::TocPlaceholder(_));
+        let key = cache_key(
+            b_hash,
+            BlockFlags { folded: is_folded, line_soft_breaks: opts.line_soft_breaks },
+            width_key,
+            opts.theme_hash,
+        );
+        let cached = if cacheable { cache.get(key) } else { None };
+        let was_cached = cached.is_some();
+        let mut laid = cached.unwrap_or_else(|| {
             layout_top_block(
                 bi,
                 active_block,
@@ -168,12 +151,16 @@ pub fn layout_document(
                 is_folded,
                 content_width,
                 opts.base_size,
+                opts.line_soft_breaks,
                 opts.theme,
                 &opts.labels,
                 &pre_outline,
                 measurer,
             )
-        };
+        });
+        if cacheable && !was_cached {
+            cache.insert(key, laid.clone());
+        }
 
         tops.push(cur_y);
         cur_y += laid.height;
@@ -191,20 +178,6 @@ pub fn layout_document(
     }
 }
 
-/// 当文档超过 `SHED_BLOCKS` 阈值时，释放视口远端块的渲染图元以节省内存。
-pub fn shed_offscreen(doc: &mut LaidDocument, visible: Range<usize>) {
-    if doc.blocks.len() <= SHED_BLOCKS {
-        return;
-    }
-    let keep_start = visible.start.saturating_sub(64);
-    let keep_end = (visible.end + 64).min(doc.blocks.len());
-    for (idx, b) in doc.blocks.iter_mut().enumerate() {
-        if idx < keep_start || idx >= keep_end {
-            b.shed_items();
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn layout_top_block(
     bi: usize,
@@ -216,6 +189,7 @@ fn layout_top_block(
     is_folded: bool,
     width: f32,
     base_size: f32,
+    line_soft_breaks: bool,
     theme: &ResolvedTheme,
     labels: &TypesetLabels<'_>,
     outline: &[(u8, String, usize)],
@@ -229,6 +203,7 @@ fn layout_top_block(
         is_folded,
         width,
         base_size,
+        line_soft_breaks,
         theme,
         labels,
         outline,
@@ -249,6 +224,7 @@ pub(crate) fn layout_block_inner(
     is_folded: bool,
     width: f32,
     base_size: f32,
+    line_soft_breaks: bool,
     theme: &ResolvedTheme,
     labels: &TypesetLabels<'_>,
     outline: &[(u8, String, usize)],
@@ -257,7 +233,7 @@ pub(crate) fn layout_block_inner(
     match block {
         MdBlock::Paragraph(ic) => {
             let (h, items, hits, anchors) =
-                layout_inline(ic, 0.0, 0.0, width, base_size, theme.text, theme, measurer);
+                layout_inline(ic, 0.0, 0.0, width, base_size, theme.text, line_soft_breaks, theme, measurer);
             LaidBlock {
                 height: h + base_size * 0.68,
                 items,
@@ -272,7 +248,7 @@ pub(crate) fn layout_block_inner(
             let col = theme.heading_colors[ix];
             let top_pad = if *level <= 2 { base_size * 0.65 } else { base_size * 0.42 };
             let (h, mut items, mut hits, anchors) =
-                layout_inline_with_bold(content, 0.0, top_pad, width, sz, col, true, theme, measurer);
+                layout_inline_with_bold(content, 0.0, top_pad, width, sz, col, true, line_soft_breaks, theme, measurer);
             let fold_sz = (sz * 0.46).clamp(9.0, 12.0);
             let first_lh = measurer.line_height(FontRole::ProseBold, sz);
             let fold_y = top_pad + ((first_lh - fold_sz) * 0.5).max(2.0);
@@ -412,10 +388,10 @@ pub(crate) fn layout_block_inner(
             LaidBlock { height: total_h, items, anchors, ..Default::default() }
         }
         MdBlock::BlockQuote { kind, blocks } => {
-            layout_blockquote(*kind, blocks, bi, width, base_size, theme, labels, outline, measurer)
+            layout_blockquote(*kind, blocks, bi, width, base_size, line_soft_breaks, theme, labels, outline, measurer)
         }
         MdBlock::List { ordered_start, items: list_items } => {
-            layout_list(*ordered_start, list_items, bi, width, base_size, theme, labels, outline, measurer)
+            layout_list(*ordered_start, list_items, bi, width, base_size, line_soft_breaks, theme, labels, outline, measurer)
         }
         MdBlock::Table { alignments, headers, rows, range: tr } => {
             layout_table(bi, alignments, headers, rows, tr, width, base_size, theme, measurer)
@@ -443,7 +419,7 @@ pub(crate) fn layout_block_inner(
             let mut y = 24.0f32;
             for sub in blocks {
                 let child = layout_block_inner(
-                    bi, sub, _range, is_live, false, width - 20.0, base_size * 0.94, theme, labels, outline, measurer,
+                    bi, sub, _range, is_live, false, width - 20.0, base_size * 0.94, line_soft_breaks, theme, labels, outline, measurer,
                 );
                 append_child(&mut items, &mut hits, &mut anchors, child, 20.0, &mut y);
             }

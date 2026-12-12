@@ -11,6 +11,8 @@ markpure = { path = "../markpure" }
 # test-support 提供无头上下文（虚拟时钟 + 真实文本整形 + 离屏渲染）与元素观测。
 gpui-kit = { workspace = true, features = ["test-support"] }
 mp_editor = { path = "../mp_editor" }
+# 场景要直接检查排版产物（如行内公式是否整体进入数学排版）。
+mp_typeset = { path = "../mp_typeset" }
 markdown = { path = "../markdown" }
 mt_core = { path = "../mt_core" }
 search = { path = "../search" }

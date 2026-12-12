@@ -97,7 +97,7 @@ fn differential_goldens_match_current() {
         }
         let some = current.get(key);
         match some {
-            Some(new_value) if new_value == &old_value.as_str().unwrap_or_default() => {}
+            Some(new_value) if new_value == old_value.as_str().unwrap_or_default() => {}
             Some(new_value) => diffs.push(format!(
                 "{key}:\n  旧: {}\n  新: {}",
                 old_value.as_str().unwrap_or_default().chars().take(400).collect::<String>(),

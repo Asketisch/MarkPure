@@ -27,18 +27,24 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 - **证据留痕**：`target/e2e/<场景id>/` 下有 `trace.jsonl`（每步动作 + UI 快照）、`NN-<step>.png`（真实渲染帧；通过只留首尾，失败全留）、`report.md`（第几步、期望 vs 实际、差异 diff）。
 - **隔离**：每场景独立子进程 + 独立 `MARKPURE_CONFIG_DIR`（进程级环境变量，散落 9 个文件，故不共享）。
 - **定时逻辑**用虚拟时钟 `advance(ms)`；OS 文件监视这类墙钟事件用有上限的 `wait_until`（禁止固定 sleep）。
+- **panic 即失败**：场景体里的普通 `assert!` / `unwrap` / 越界同样是失败（`Trace::record_panic`）。通过与否只看 `trace.failure`，所以 panic 必须落到它——曾有一版漏了这一步， panic 的场景带着「通过」退出，好几个场景从未真正跑通。
+- **断言对象要对**：`app.text()` 是文档**源码**（源码里本来就有 `x^2^` 这样的定界符）；要看渲染结果就读 `laid_doc` / `parsed` 的展示文本。
+- **画布产物是上一帧的**：`last_gutter`、`last_paint_hits`、`laid_doc` 都是绘制时写的，读之前先 `app.pump()` 渲染一帧。
+- **定位元素**：控件要先 `.test_support()` 登记，驱动器才能按 id 观测 / 点击；同名 id（侧栏、检查器、源码编辑器的输入框都叫 `input-state`）用 `window.within("作用域")` 限定，无作用域查询遇到重名直接 panic。
+- **`accel(id)` 只对有快捷键的命令有效**：读的是用户当前键位。`format.bold` 按设计不绑键（⌘B 归侧栏开关），要走工具栏按钮 `ft-b-hit`。
 
-场景目录（`crates/mp_e2e/src/scenarios/`）按功能组拆分，当前 31 个：
+场景目录（`crates/mp_e2e/src/scenarios/`）按功能组拆分，当前 33 个：
 
 | 组 | 覆盖 |
 |---|---|
-| `smoke` | 启动渲染、键入→保存→磁盘字节（驱动器自检） |
-| `editing` | 行内切换、smart_enter、撤销树、源码⇄WYSIWYG、多光标 |
+| `smoke` | 启动渲染、键入→保存→磁盘字节（驱动器自检）、欢迎页渲染回归 |
+| `editing` | 行内切换（⌘I + 工具栏）、smart_enter、撤销树、源码⇄WYSIWYG、多光标、行号栏跟随回车 |
 | `vim` | motions/operators、三种 visual、ex 命令、中文输入 |
 | `file_fidelity` | GBK/SJIS/Big5/CRLF/BOM 保真、lint_on_save、自动保存、外部修改、会话恢复 |
 | `workspace` | 文件树、全局搜索替换、标签/反链/大纲 |
 | `export` | HTML/PDF/Word/PNG 产物校验 |
 | `settings` | 主题、语言、损坏配置恢复、改键后 accel 用新键 |
+| `probe` | 当前正在诊断的问题的最小复现（问题关闭后就地精简） |
 
 ## 属性测试
 
@@ -51,7 +57,7 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 | `core-lib/tests/properties.rs` | `lint_markdown` 幂等 |
 | `core-lib/tests/properties_config.rs` | `migrate_workspace_roots` 幂等；load→save→load 收敛 |
 | `vim/tests/properties.rs` | 任意键序列模式封闭、ex 解析不 panic、pending 序列化可打印 |
-| `fs/tests/properties.rs` | read→write→read 后编码/换行保持 |
+| `fs/tests/properties.rs` | read→write：写回成功则编码/换行保持；写回被拒绝（有损解码，如 Big5 非法序列）则文件逐字节不变 |
 | `typeset/tests/properties.rs` | `byte_to_point`→`point_to_byte` 落回同一排版块 |
 | `editor/tests/properties.rs` | undo 到根恢复初始、redo 到最深恢复最终 |
 
@@ -78,7 +84,8 @@ cargo test -p markdown --test goldens   # 当前实现 vs golden
 | `document/edits.rs`、`selection/*` | `prop_`（editor）+ `editing/` 多光标场景 |
 | `fs/io.rs` | `file_fidelity/` 全部 |
 | `config/*`、`keymap.rs` | `settings/` + `prop_config` |
-| `live_ops.rs`、`wysiwyg_canvas.rs` | `editing/` 全部 |
+| `live_ops.rs`、`wysiwyg_canvas.rs`、`wysiwyg_gutter.rs` | `editing/` 全部 |
+| `typeset/src/inline*.rs`（分词 / 行内排版） | `smoke/welcome_gallery` + `mp_typeset` 单测 |
 | `command_registry/`、`keymap.rs` | `settings/keybinding_override` |
 | `markdown/*`、`export/*` | `prop_`（markdown）+ `export/` + 差分 |
 | 任何改动 | `verify.sh quick` |

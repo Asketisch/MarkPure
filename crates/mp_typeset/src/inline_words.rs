@@ -99,11 +99,12 @@ pub(crate) fn split_into_words(content: &InlineContent) -> Vec<Vec<StyledToken>>
             && tok.text.as_bytes()[0].is_ascii_alphanumeric()
             && !tok.style.math;
         let is_cjk = tok.text.chars().next().is_some_and(|c| c > '\u{00ff}');
+        // 公式词自包含：公式字符累成同一个词（数学排版只对「整词都是数学」
+        // 生效），任何非数学词素都不得并入——否则 `$…$。` 的句号粘进公式词，
+        // 公式回退为 TeX 原文显示。
+        let after_math = cur_word.last().is_some_and(|t| t.style.math);
         if tok.style.math {
-            // 数学词自包含：公式 token 开启一个新词，随后的非数学 token
-            // 不再并入（否则 `$…$。` 的句号会粘进公式词，「整词都是数学」
-            // 判定失效，公式回退为 TeX 原文显示）。
-            if !cur_word.is_empty() {
+            if !after_math && !cur_word.is_empty() {
                 words.push(std::mem::take(&mut cur_word));
             }
             cur_word.push(tok);
@@ -134,8 +135,8 @@ pub(crate) fn split_into_words(content: &InlineContent) -> Vec<Vec<StyledToken>>
                 });
             if !sticky
                 && !cur_word.is_empty()
-                && !no_line_start(&tok.text)
-                && !no_line_end(&cur_word.last().unwrap().text)
+                && (after_math
+                    || (!no_line_start(&tok.text) && !no_line_end(&cur_word.last().unwrap().text)))
             {
                 words.push(std::mem::take(&mut cur_word));
             }
@@ -148,9 +149,9 @@ pub(crate) fn split_into_words(content: &InlineContent) -> Vec<Vec<StyledToken>>
                         && t.extra == tok.extra
                 });
             if !sticky
-                && !no_line_start(&tok.text)
                 && !cur_word.is_empty()
-                && !no_line_end(&cur_word.last().unwrap().text)
+                && (after_math
+                    || (!no_line_start(&tok.text) && !no_line_end(&cur_word.last().unwrap().text)))
             {
                 words.push(std::mem::take(&mut cur_word));
             }
@@ -227,5 +228,47 @@ pub(crate) fn translate_item(item: &mut DisplayItem, dx: f32, dy: f32) {
             *x += dx;
             *y += dy;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use markdown::ast::{MdBlock, parse_document};
+
+    fn words_of(md: &str) -> Vec<String> {
+        let doc = parse_document(md, false);
+        let MdBlock::Paragraph(c) = &doc.blocks[0] else { panic!("expected paragraph") };
+        split_into_words(c)
+            .iter()
+            .map(|w| w.iter().map(|t| t.text.as_str()).collect::<String>())
+            .collect()
+    }
+
+    /// 一条公式必须是**一个**词：数学排版只对「整词都是数学」的词生效。
+    ///
+    /// 回归：曾把条件写成「每个公式字符都另起一词」，`$x^2$` 被拆成 `x` / `^` / `2`
+    /// 逐字符送进排版器，页面上显示成带 `^` 的 TeX 原文，`\frac` 更是被打散成
+    /// 单个字母。
+    #[test]
+    fn inline_math_is_one_word() {
+        assert_eq!(words_of("a $x^2$ b\n"), vec!["a", " ", "x^2", " ", "b"]);
+        assert_eq!(
+            words_of("A $x = \\frac{-b}{2a}$。B\n"),
+            vec!["A", " ", "x = \\frac{-b}{2a}", "。", "B"]
+        );
+        assert_eq!(
+            words_of("行内公式 $e^{i\\pi} + 1 = 0$ 结束。\n"),
+            vec!["行", "内", "公", "式", " ", "e^{i\\pi} + 1 = 0", " ", "结", "束。"]
+        );
+    }
+
+    /// 公式后的句号不并入公式词（否则「整词都是数学」失效，公式回退为 TeX 原文）。
+    #[test]
+    fn punctuation_after_math_starts_a_new_word() {
+        let words = words_of("$x^2$。\n");
+        assert_eq!(words, vec!["x^2", "。"]);
+        let words = words_of("$x^2$, tail\n");
+        assert_eq!(words, vec!["x^2", ",", " ", "tail"]);
     }
 }

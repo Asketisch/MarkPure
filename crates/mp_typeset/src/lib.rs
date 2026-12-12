@@ -3,23 +3,24 @@
 pub mod blocks;
 pub mod blocks_extra;
 pub mod code;
+pub mod gutter;
 pub mod inline;
 pub mod inline_words;
 pub mod items;
+pub mod layout_cache;
 pub mod math;
 pub mod mermaid;
 pub mod table;
 
-pub use blocks::{
-    layout_document, shed_offscreen, LayoutCache, LiveBlockOverride, TypesetLabels, TypesetOptions,
-    SHED_BLOCKS,
-};
-pub use code::{highlight_code_lines, layout_code_block};
+pub use blocks::{LiveBlockOverride, TypesetLabels, TypesetOptions, layout_document};
+pub use gutter::{GutterEntry, block_gutter_entries};
 pub use inline::{layout_inline, layout_inline_with_bold};
 pub use items::{
     ApproxMeasurer, CaretAnchor, DisplayItem, FontRole, HitKind, HitRegion, LaidBlock,
     LaidDocument, LayoutRect, OutlineEntry, TableScroll, TextMeasurer,
 };
+pub use layout_cache::{SHED_BLOCKS, BlockFlags, LayoutCache, shed_offscreen};
+pub use code::{highlight_code_lines, layout_code_block};
 pub use math::{typeset_math, MathBox};
 pub use mermaid::{diagram_to_svg, layout_mermaid, DiagramBox};
 pub use table::layout_table;
@@ -53,6 +54,8 @@ mod tests {
             live_override: None,
             folded_headings: &folded,
             labels: TypesetLabels::default(),
+            gutter_width: 0.0,
+            line_soft_breaks: false,
         };
         let laid = layout_document(&doc, &opts, &mut cache, &mut measurer);
         assert!(!laid.blocks.is_empty());
@@ -127,6 +130,8 @@ mod tests {
             live_override: None,
             folded_headings: &folded,
             labels: TypesetLabels::default(),
+            gutter_width: 0.0,
+            line_soft_breaks: false,
         };
         let mut laid = layout_document(&doc, &opts, &mut cache, &mut m);
         assert!(laid.blocks[0].scroller.is_some());
@@ -144,12 +149,159 @@ mod tests {
         let theme = test_theme();
         let mut m = ApproxMeasurer;
         let MdBlock::Paragraph(c) = &doc.blocks[0] else { panic!("paragraph") };
-        let (_, items, _, _) = layout_inline(c, 0.0, 0.0, 600.0, 16.0, theme.text, &theme, &mut m);
-        // 不再出现含 `\frac` 的 TeX 原文 TextRun。
-        let raw_tex = items.iter().any(|it| matches!(it, DisplayItem::TextRun { text, .. } if text.contains("frac") && text.contains('\\')));
-        assert!(!raw_tex, "公式后随标点仍按 TeX 原文显示: {:?}", items);
-        // 数学排版后 `-b`、`2a` 等已拆成独立片段（不再是包着分数命令的整段）。
-        assert!(!raw_tex, "公式后随标点仍按 TeX 原文显示: {:?}", items);
+        let (_, items, _, _) = layout_inline(c, 0.0, 0.0, 600.0, 16.0, theme.text, false, &theme, &mut m);
+        // 分数线是矢量线段，不是文本。
+        assert!(items.iter().any(|it| matches!(it, DisplayItem::Line { .. })), "应画出分数线: {items:?}");
+        // 任何文本片段都不得残留 TeX 源码字符。只查「同一段同时含 frac 和 \」
+        // 不够：公式被逐字符拆词时，`\`、`^`、`}` 会各自成段，公式照样是原文。
+        let leftovers: Vec<&str> = items
+            .iter()
+            .filter_map(|it| match it {
+                DisplayItem::TextRun { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .filter(|t| t.contains(['\\', '{', '}', '^', '_']))
+            .collect();
+        assert!(leftovers.is_empty(), "公式不得残留 TeX 源码字符 {leftovers:?}: {items:?}");
+    }
+
+    /// 上下标抬升是数学排版的产物：`$x^2$` 的 2 必须高于 x，而不是行内一个 `^`。
+    #[test]
+    fn inline_math_superscript_is_raised() {
+        let theme = test_theme();
+        let mut m = ApproxMeasurer;
+        let (_, items, _, _) =
+            layout_inline(&paragraph_of("a $x^2$ b\n"), 0.0, 0.0, 600.0, 16.0, theme.text, false, &theme, &mut m);
+        let y_of = |glyph: &str| {
+            items.iter().find_map(|it| match it {
+                DisplayItem::TextRun { text, y, .. } if text == glyph => Some(*y),
+                _ => None,
+            })
+        };
+        let (x_y, two_y) = (y_of("x"), y_of("2"));
+        assert!(
+            matches!((x_y, two_y), (Some(x), Some(t)) if t < x),
+            "上标应高于底数: x@{x_y:?} 2@{two_y:?} / {items:?}"
+        );
+    }
+
+    fn paragraph_of(md: &str) -> markdown::ast::InlineContent {
+        let doc = parse_document(md, false);
+        match &doc.blocks[0] {
+            MdBlock::Paragraph(c) => c.clone(),
+            other => panic!("expected paragraph, got {other:?}"),
+        }
+    }
+
+    /// 编辑视图里软换行必须另起一行（行尾留 ↵ 记号），新行行首不得多出空格。
+    /// 旧行为把它折成同一行里的记号——回车之后看不到换行，行号也无从逐行对应。
+    #[test]
+    fn soft_breaks_take_their_own_line_when_editing() {
+        let theme = test_theme();
+        let mut m = ApproxMeasurer;
+        let c = paragraph_of("第一行文字\n第二行折行内容\n第三行结束\n");
+        let line_h = m.line_height(FontRole::Prose, 16.0);
+        let (h_lines, items, _, anchors) =
+            layout_inline(&c, 0.0, 0.0, 600.0, 16.0, theme.text, true, &theme, &mut m);
+        let (h_space, space_items, _, space_anchors) =
+            layout_inline(&c, 0.0, 0.0, 600.0, 16.0, theme.text, false, &theme, &mut m);
+
+        // 逐行显示：三行高；每个源码行首字符的锚点各在一行。
+        assert!((h_lines - line_h * 3.0).abs() < 0.5, "逐行显示应占三行，实际高 {h_lines}");
+        let row_tops: Vec<f32> = (0..3)
+            .map(|row| anchors.iter().map(|a| (a.y - row as f32 * line_h).abs()).fold(f32::INFINITY, f32::min))
+            .collect();
+        assert!(row_tops.iter().all(|d| *d < 0.5), "各行都应有锚点，最近距离 {row_tops:?}");
+        // 行首文本贴左缘：记号后由解析层发射的空格不得落到新行行首。
+        for row in [line_h, line_h * 2.0] {
+            let first_x = items
+                .iter()
+                .filter_map(|it| match it {
+                    DisplayItem::TextRun { x, y, text, .. } if text != "↵" && (y - row).abs() < 0.5 => Some(*x),
+                    _ => None,
+                })
+                .fold(f32::INFINITY, f32::min);
+            assert_eq!(first_x, 0.0, "第 {row} 行行首不应有缩进");
+        }
+        // 两个记号都在行尾（x > 0）。
+        let marks: Vec<f32> = items
+            .iter()
+            .filter_map(|it| match it {
+                DisplayItem::TextRun { x, text, .. } if text == "↵" => Some(*x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), 2, "两处软换行各一个行尾记号");
+        assert!(marks.iter().all(|&x| x > 0.0), "记号应在行尾: {marks:?}");
+
+        // 预览 / 导出：折成一行，没有记号，与折成空格的 CommonMark 渲染一致。
+        assert!((h_space - line_h).abs() < 0.5, "预览应只有一行，实际高 {h_space}");
+        assert!(!space_items.iter().any(|it| matches!(it, DisplayItem::TextRun { text, .. } if text.contains('↵'))));
+        assert!(space_anchors.iter().all(|a| a.y == 0.0));
+    }
+
+    /// 行号栏只占左侧：内容列右缘不动、左缘让出栏宽；不设栏时几何与原来逐位相同。
+    #[test]
+    fn gutter_width_reserves_space_on_the_left() {
+        let md = "# T\n\n段落\n";
+        let doc = parse_document(md, false);
+        let theme = test_theme();
+        let folded = HashSet::new();
+        let mut cache = LayoutCache::default();
+        let mut m = ApproxMeasurer;
+        let mut lay = |gutter: f32, viewport: f32, cache: &mut LayoutCache| {
+            let opts = TypesetOptions {
+                viewport_width: viewport,
+                base_size: 16.0,
+                text_width: TextWidth::Full,
+                theme: &theme,
+                theme_hash: 1,
+                live_override: None,
+                folded_headings: &folded,
+                labels: TypesetLabels::default(),
+                gutter_width: gutter,
+                line_soft_breaks: true,
+            };
+            layout_document(&doc, &opts, cache, &mut m)
+        };
+        let (plain, gutted) = (lay(0.0, 1000.0, &mut cache), lay(60.0, 1000.0, &mut cache));
+        assert_eq!(plain.content_left, 32.0);
+        assert_eq!(plain.content_width, 936.0);
+        // 左缘让出 60，右缘（left + width）不动。
+        assert_eq!(gutted.content_left, 92.0);
+        assert_eq!(gutted.content_left + gutted.content_width, plain.content_left + plain.content_width);
+        // 两种排版互不串用缓存：栏宽改变了内容宽度，两块 × 两种栏宽 = 四份图元。
+        assert_eq!(cache.len(), 4);
+    }
+
+    /// 切换「软换行逐行显示」后同一个块必须重排：缓存键带排版开关。
+    #[test]
+    fn soft_break_flag_is_part_of_the_block_cache_key() {
+        let md = "第一行\n第二行\n";
+        let doc = parse_document(md, false);
+        let theme = test_theme();
+        let folded = HashSet::new();
+        let mut cache = LayoutCache::default();
+        let mut m = ApproxMeasurer;
+        let mut lay = |lines: bool| {
+            let opts = TypesetOptions {
+                viewport_width: 900.0,
+                base_size: 16.0,
+                text_width: TextWidth::Standard,
+                theme: &theme,
+                theme_hash: 1,
+                live_override: None,
+                folded_headings: &folded,
+                labels: TypesetLabels::default(),
+                gutter_width: 0.0,
+                line_soft_breaks: lines,
+            };
+            layout_document(&doc, &opts, &mut cache, &mut m).blocks[0].height
+        };
+        let (lines, collapsed) = (lay(true), lay(false));
+        assert!(lines > collapsed * 1.5, "逐行显示应明显更高: {lines} vs {collapsed}");
+        // 再排一次逐行显示，命中缓存仍是逐行的高度（没被折叠版本覆盖）。
+        assert_eq!(lay(true), lines);
     }
 
     /// #11：`#welcome` 标签的词素必须保持在同一个词里，折行不把 `#` 与
@@ -168,7 +320,7 @@ mod tests {
                 _ => None,
             })
             .expect("含 #welcome 的段落");
-        let (_, items, hits, _) = layout_inline(c, 0.0, 0.0, 600.0, 16.0, theme.text, &theme, &mut m);
+        let (_, items, hits, _) = layout_inline(c, 0.0, 0.0, 600.0, 16.0, theme.text, false, &theme, &mut m);
         // 命中区覆盖整个 #welcome（含 #），而不是只盖 welcome。
         let tag_hit = hits
             .iter()

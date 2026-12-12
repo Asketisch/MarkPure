@@ -57,6 +57,7 @@ pub(crate) fn layout_blockquote(
     bi: usize,
     width: f32,
     base_size: f32,
+    line_soft_breaks: bool,
     theme: &ResolvedTheme,
     labels: &TypesetLabels<'_>,
     outline: &[(u8, String, usize)],
@@ -92,7 +93,7 @@ pub(crate) fn layout_blockquote(
     let inner_w = (width - 28.0).max(120.0);
     for sub in blocks {
         let child = layout_block_inner(
-            bi, sub, &(0..0), false, false, inner_w, base_size, theme, labels, outline, measurer,
+            bi, sub, &(0..0), false, false, inner_w, base_size, line_soft_breaks, theme, labels, outline, measurer,
         );
         append_child(&mut items, &mut hits, &mut anchors, child, 16.0, &mut y);
     }
@@ -121,6 +122,7 @@ pub(crate) fn layout_list(
     bi: usize,
     width: f32,
     base_size: f32,
+    line_soft_breaks: bool,
     theme: &ResolvedTheme,
     labels: &TypesetLabels<'_>,
     outline: &[(u8, String, usize)],
@@ -202,7 +204,7 @@ pub(crate) fn layout_list(
         } else {
             for sub in &li.blocks {
                 let child = layout_block_inner(
-                    bi, sub, &(0..0), false, false, inner_w, base_size, theme, labels, outline, measurer,
+                    bi, sub, &(0..0), false, false, inner_w, base_size, line_soft_breaks, theme, labels, outline, measurer,
                 );
                 append_child(&mut items, &mut hits, &mut anchors, child, indent, &mut y);
             }

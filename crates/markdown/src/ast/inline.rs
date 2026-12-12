@@ -390,14 +390,12 @@ mod tests {
         let sub_src = c
             .runs
             .iter()
-            .filter(|r| r.style.subscript && c.text.get(r.byte_range.clone()) == Some("2"))
-            .next()
+            .find(|r| r.style.subscript && c.text.get(r.byte_range.clone()) == Some("2"))
             .map(|r| c.map.source_of(r.byte_range.start));
         let sup_src = c
             .runs
             .iter()
-            .filter(|r| r.style.superscript && c.text.get(r.byte_range.clone()) == Some("2"))
-            .next()
+            .find(|r| r.style.superscript && c.text.get(r.byte_range.clone()) == Some("2"))
             .map(|r| c.map.source_of(r.byte_range.start));
         assert_eq!(sub_src, Some(Some(2)), "下标 2 应指回源码字节 2（H~2~O 的 2）");
         assert_eq!(sup_src, Some(Some(12)), "上标 2 应指回源码字节 12（x^2^ 的 2）");

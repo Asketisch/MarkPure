@@ -13,16 +13,58 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+/// 具名等宽字体候选，按各平台常见默认字体排序。
+///
+/// 等宽文本**不能**用泛型 `Family::Monospace`：cosmic-text 在它遇到中文等回退
+/// 字形时会给出无穷步进——整行宽度变成 `inf`，排版把其后的文字全部推到画布外，
+/// 落盘时整数溢出（debug 下直接 panic）。具名字体走普通回退，步进正常。
+const MONO_CANDIDATES: &[&str] = &[
+    "Menlo",
+    "SF Mono",
+    "Monaco",
+    "Consolas",
+    "Cascadia Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Noto Sans Mono",
+    "Ubuntu Mono",
+    "Courier New",
+];
+
+/// 解析一台机器上真实存在的具名等宽字体。
+fn pick_monospace_family(font_system: &FontSystem) -> String {
+    let mut first_regular = None;
+    for face in font_system.db().faces() {
+        if !face.monospaced {
+            continue;
+        }
+        let Some((name, _)) = face.families.first() else {
+            continue;
+        };
+        // 兜底不取点阵字体：它们的度量不可靠。
+        let regular = !name.to_ascii_lowercase().contains("bitmap");
+        if first_regular.is_none() && regular {
+            first_regular = Some(name.clone());
+        }
+        if MONO_CANDIDATES.iter().any(|c| name.eq_ignore_ascii_case(c)) {
+            return name.clone();
+        }
+    }
+    first_regular.unwrap_or_else(|| "Monospace".to_string())
+}
+
 /// 基于 `cosmic-text` 的离屏文字度宽器，使 PNG 导出与排版布局保持一致。
 pub struct CosmicMeasurer {
     pub font_system: FontSystem,
+    /// 等宽文本实际使用的具名字体（见 `MONO_CANDIDATES`）。
+    mono_family: String,
 }
 
 impl CosmicMeasurer {
     pub fn new() -> Self {
-        Self {
-            font_system: FontSystem::new(),
-        }
+        let font_system = FontSystem::new();
+        let mono_family = pick_monospace_family(&font_system);
+        Self { font_system, mono_family }
     }
 }
 
@@ -43,11 +85,15 @@ impl TextMeasurer for CosmicMeasurer {
         let mut buf = Buffer::new(&mut self.font_system, Metrics::new(sz, lh));
         let mut bw = buf.borrow_with(&mut self.font_system);
         bw.set_size(None, None);
-        bw.set_text(&clean, &role_to_attrs(role), Shaping::Advanced, None);
+        bw.set_text(&clean, &role_to_attrs(role, &self.mono_family), Shaping::Advanced, None);
         bw.shape_until_scroll(false);
-        bw.layout_runs()
-            .map(|r| r.line_w)
-            .fold(0.0_f32, f32::max)
+        let width = bw.layout_runs().map(|r| r.line_w).fold(0.0_f32, f32::max);
+        // 度量必须有限：无穷会沿排版一路传播，把后续文字全部推出画布。
+        if width.is_finite() {
+            width
+        } else {
+            clean.chars().count() as f32 * sz
+        }
     }
 
     fn line_height(&mut self, _role: FontRole, size: f32) -> f32 {
@@ -55,7 +101,7 @@ impl TextMeasurer for CosmicMeasurer {
     }
 }
 
-fn role_to_attrs(role: FontRole) -> Attrs<'static> {
+fn role_to_attrs<'a>(role: FontRole, mono_family: &'a str) -> Attrs<'a> {
     let base = Attrs::new();
     match role {
         FontRole::Prose => base.family(Family::SansSerif),
@@ -67,7 +113,7 @@ fn role_to_attrs(role: FontRole) -> Attrs<'static> {
             .family(Family::SansSerif)
             .weight(Weight::BOLD)
             .style(Style::Italic),
-        FontRole::Mono => base.family(Family::Monospace),
+        FontRole::Mono => base.family(Family::Name(mono_family)),
     }
 }
 
@@ -97,6 +143,7 @@ pub fn render_item_groups_to_png(
                 scale,
                 &mut pixmap,
                 &mut measurer.font_system,
+                &measurer.mono_family,
                 &mut cache,
             );
         }
@@ -152,6 +199,7 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path
     pb.finish()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_display_item(
     item: &DisplayItem,
     ox: f32,
@@ -159,6 +207,7 @@ fn paint_display_item(
     scale: f32,
     pixmap: &mut Pixmap,
     font_system: &mut FontSystem,
+    mono_family: &str,
     cache: &mut SwashCache,
 ) {
     match item {
@@ -249,6 +298,7 @@ fn paint_display_item(
                 *strike,
                 pixmap,
                 font_system,
+                mono_family,
                 cache,
             );
         }
@@ -285,22 +335,30 @@ fn draw_text_run(
     strike: bool,
     pixmap: &mut Pixmap,
     font_system: &mut FontSystem,
+    mono_family: &str,
     cache: &mut SwashCache,
 ) {
     if text.is_empty() {
+        return;
+    }
+    // 坐标必须是有限值：`inf` 转整数会饱和成 `i32::MAX`，随后的加法溢出。
+    if !x_px.is_finite() || !y_px.is_finite() {
         return;
     }
     let clean = text.replace('\n', " ");
     let sz = size_px.max(6.0);
     let lh = (sz * 1.35).round().max(sz + 2.0);
     let mut buf = Buffer::new(font_system, Metrics::new(sz, lh));
-    let text_w: f32;
+    let mut text_w: f32;
     {
         let mut bw = buf.borrow_with(font_system);
         bw.set_size(None, None);
-        bw.set_text(&clean, &role_to_attrs(role), Shaping::Advanced, None);
+        bw.set_text(&clean, &role_to_attrs(role, mono_family), Shaping::Advanced, None);
         bw.shape_until_scroll(false);
         text_w = bw.layout_runs().map(|r| r.line_w).fold(0.0_f32, f32::max);
+        if !text_w.is_finite() {
+            text_w = 0.0;
+        }
     }
 
     let pw = pixmap.width() as i32;
@@ -351,5 +409,65 @@ fn draw_text_run(
         if let Some(path) = rounded_rect_path(x_px, y_px + height_px * 0.5, text_w, 1.5, 0.0) {
             pixmap.fill_path(&path, &paint_from_rgba(color), FillRule::Winding, Transform::identity(), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use markdown::ast::parse_document;
+    use mp_typeset::{LayoutCache, TypesetLabels, TypesetOptions, layout_document};
+    use mt_core::config::TextWidth;
+    use mt_core::theme::{ThemeId, builtin_theme};
+    use std::collections::HashSet;
+
+    /// 回归：中文出现在等宽文本（行内代码、代码块）里时，PNG 导出曾把其后的
+    /// 文字全部推到无穷远。原因是 cosmic-text 的泛型等宽族遇到中文回退字形时
+    /// 步进为 `inf`——debug 构建落盘整数溢出 panic，release 构建静默画坏。
+    #[test]
+    fn cjk_in_monospace_text_keeps_coordinates_finite() {
+        let md = "中文 `代码` 结束\n\n```rust\n// 中文注释\nlet x = 1;\n```\n";
+        let theme = builtin_theme(ThemeId::Light).colors.resolve(false);
+        let mut measurer = CosmicMeasurer::new();
+        // 等宽度量必须是有限值，且两个汉字的宽度大于一个。
+        let two = measurer.measure_width("代码", FontRole::Mono, 16.0);
+        let one = measurer.measure_width("码", FontRole::Mono, 16.0);
+        assert!(two.is_finite() && two > one && one > 0.0, "等宽度量应有限: {one} / {two}");
+
+        let doc = parse_document(md, false);
+        let folded = HashSet::new();
+        let mut cache = LayoutCache::default();
+        let opts = TypesetOptions {
+            viewport_width: 920.0,
+            base_size: 16.0,
+            text_width: TextWidth::Standard,
+            theme: &theme,
+            theme_hash: 1,
+            live_override: None,
+            folded_headings: &folded,
+            labels: TypesetLabels::default(),
+            gutter_width: 0.0,
+            line_soft_breaks: false,
+        };
+        let laid = layout_document(&doc, &opts, &mut cache, &mut measurer);
+        let mut seen_tail = false;
+        for block in &laid.blocks {
+            for item in &block.items {
+                if let DisplayItem::TextRun { x, y, text, .. } = item {
+                    assert!(x.is_finite() && y.is_finite(), "文本坐标应有限: {text:?} @ ({x}, {y})");
+                    seen_tail |= text.ends_with("结束");
+                }
+            }
+        }
+        assert!(seen_tail, "行内代码之后的文字不应丢失");
+    }
+
+    #[test]
+    fn cjk_markdown_exports_a_decodable_png() {
+        let md = "# 导出测试\n\n中文段落，包含 **加粗** 与 `代码`。\n\n```rust\nfn main() { /* 中文 */ }\n```\n";
+        let bytes = crate::render::render_markdown_to_png_bytes(md, Some(ThemeId::Light))
+            .expect("含中文等宽文本的 PNG 导出");
+        let decoded = image::load_from_memory(&bytes).expect("解码 PNG");
+        assert!(decoded.width() >= 900 && decoded.height() >= 200);
     }
 }

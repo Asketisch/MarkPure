@@ -166,16 +166,18 @@ fn run_child(id: &str) -> ExitCode {
         std::process::exit(2);
     });
     let mut app = E2eApp::boot_with(id, scenario.setup);
-    let mut notes = Vec::new();
+    let notes = Vec::new();
     let began = Instant::now();
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (scenario.run)(&mut app);
-    }))
-    .is_err();
+    }));
 
-    // catch_unwind 会吃掉 panic 消息；把期望失败之外的原因记进报告。
-    if panicked && app.trace.failure.is_none() {
-        notes.push("场景进程 panic（非断言失败）：见运行器输出的 stderr。".to_string());
+    // `trace.fail` 自己也 panic（已记进 trace）；此外的 panic 是场景体里的普通
+    // `assert!` / `unwrap` 失败，同样判不通过，否则场景会带着「通过」退出。
+    if let Err(payload) = &outcome
+        && app.trace.failure.is_none()
+    {
+        app.trace.record_panic(&support::evidence::panic_message(payload.as_ref()));
     }
     let (ok, _report) = app.write_evidence(notes);
     let _ = id;

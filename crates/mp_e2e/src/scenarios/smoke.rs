@@ -85,12 +85,29 @@ fn welcome_gallery(app: &mut E2eApp) {
         ui.tabs.first().map(|t| t.starts_with("Untitled")).unwrap_or(false)
     });
 
-    // 1) 词内上/下标与公式后随标点：展示文本不得含定界符原文。
-    let text = app.text();
-    assert!(
-        !text.contains("x^2^") && !text.contains("H~2~O"),
-        "欢迎页 intro 不应出现词内定界符原文: {text}"
-    );
+    // 1) 词内上/下标：**展示文本**不得含定界符原文。要看解析后的行内文本——
+    // 文档源码里本来就有 `x^2^` 与 `H~2~O`，拿源码断言永远不成立。
+    app.step("superscript delimiters are stripped from display text", |app| {
+        app.pump();
+        let display: Vec<String> = app.read(|win, _| {
+            let tab = win.manager.active_tab().expect("welcome tab");
+            tab.parsed
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    markdown::ast::MdBlock::Paragraph(c) => Some(c.text.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        assert!(!display.is_empty(), "欢迎页应有段落");
+        let joined = display.join("\n");
+        assert!(
+            !joined.contains("x^2^") && !joined.contains("H~2~O"),
+            "欢迎页展示文本不应出现词内定界符原文: {joined}"
+        );
+        assert!(joined.contains("x2") && joined.contains("H2O"), "上/下标内容应保留: {joined}");
+    });
 
     // 2) 幽灵段落：文档块数应与「非空块」一致（无空段落占位）。
     let (blocks, empty_paras) = app.read(|win, _| {
@@ -130,6 +147,29 @@ fn welcome_gallery(app: &mut E2eApp) {
     // 4) 数学块后无幽灵块：滚动到数学区，块计数不异常。
     let total = app.read(|win, _| win.laid_doc.total_height);
     assert!(total > 0.0, "欢迎页排版高度应 > 0");
+
+    // 6) 行内公式整体进入数学排版：intro 段落不得残留 TeX 源码字符。回归：公式
+    // 曾被逐字符拆词（`x` / `^` / `2` 各成一词），页面上显示成带 `^` 的原文。
+    app.pump();
+    app.step("inline math is typeset, not TeX source", |app| {
+        let leftovers: Vec<String> = app.read(|win, _| {
+            let tab = win.manager.active_tab().expect("welcome tab");
+            let text = tab.document.text_normalized();
+            win.laid_doc
+                .blocks
+                .iter()
+                .zip(tab.parsed.ranges.iter())
+                .filter(|(_, r)| text.get(r.start..r.end).is_some_and(|s| s.contains("inline math")))
+                .flat_map(|(b, _)| b.items.iter())
+                .filter_map(|it| match it {
+                    mp_typeset::DisplayItem::TextRun { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .filter(|t| t.contains(['\\', '{', '}', '^']))
+                .collect()
+        });
+        assert!(leftovers.is_empty(), "欢迎页行内公式不应残留 TeX 源码字符: {leftovers:?}");
+    });
 
     // 5) 保存与内嵌逐字节一致（本轮上标/下标摘除不应破坏保存保真）。
     let dest = app.abs("welcome-saved.md");
