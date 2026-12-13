@@ -97,7 +97,8 @@ impl TableStructure {
                 self.alignments.insert(idx, CellAlign::None);
             }
             TableOpType::DeleteColumn { col_idx } => {
-                if *col_idx < self.num_cols() {
+                // 表格至少留一列：删光之后只剩竖线，不再是表格。
+                if *col_idx < self.num_cols() && self.num_cols() > 1 {
                     self.headers.remove(*col_idx);
                     for row in &mut self.rows {
                         row.remove(*col_idx);
@@ -308,7 +309,9 @@ pub fn render_table(table: &TableStructure) -> String {
 
     output.push('|');
     for (i, align) in table.alignments.iter().enumerate() {
-        let fill = "-".repeat(3.max(table.headers.get(i).map(|h| h.len()).unwrap_or(3)));
+        // 横线数跟表头的字符数（不是字节数）：中文表头一个字三个字节，按字节
+        // 数补会把分隔行拉得比表头宽一倍。
+        let fill = "-".repeat(3.max(table.headers.get(i).map_or(3, |h| h.chars().count())));
         match align {
             CellAlign::Left => output.push_str(&format!(" :{} |", fill)),
             CellAlign::Center => output.push_str(&format!(" :{}: |", fill)),

@@ -1,26 +1,26 @@
 //! 顶部主栏、胶囊形多标签栏（含右键菜单与新建按钮）及全 Lucide SVG 格式工具栏。
 
 use crate::actions::{
-    EditFind, EditRedo, EditUndo, FileNew, FileOpen, FileSave, OpenCommandPalette, OpenSettings,
+    EditFind, EditUndo, EditRedo, FileNew, FileOpen, FileSave, OpenCommandPalette, OpenSettings,
     SearchWorkspace,
 };
-use crate::commands_exec::{
-    apply_inline_from_toolbar, execute_app_command, format_heading_from_toolbar,
-    insert_block_from_toolbar, tear_off_tab_into_new_window, toggle_list_from_toolbar,
-};
+use crate::commands_exec::{execute_app_command, open_modal_with_focus, tear_off_tab_into_new_window};
 use crate::i18n_helpers::view_mode_label;
-use crate::state::{EditorPopup, InspectorTab, MarkPureWindow, ModalKind};
+use crate::state::{EditorPopup, InspectorTab, MarkPureWindow, ModalKind, now_ms};
 use crate::theme_bridge::{contrast_fg, mix_rgba, rgba_to_hsla};
 use crate::ui_chrome::{icon_btn, mini_icon_btn, svg_icon, tb_divider};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled,
+    SharedString, StatefulInteractiveElement as _, Styled, Window,
     component::h_flex,
     div, px,
 };
 use gpui_kit::TestSupportExt as _;
 
-use mp_editor::{AppCommand, BlockTemplate, LinePrefixKind, ViewMode};
+use mp_editor::{
+    AppCommand, BlockTemplate, LinePrefixKind, TabSession, ViewMode, insert_block_template, toggle_heading,
+    toggle_inline_wrap, toggle_line_prefix,
+};
 
 pub fn render_header_bar(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
     let t = &win.cached_resolved_theme;
@@ -209,6 +209,7 @@ pub fn render_tab_bar(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) ->
 
         let mut pill = h_flex()
             .id(SharedString::from(format!("tab-{}", tab.id)))
+            .test_support()
             .px_2p5()
             .py_1()
             .gap_1p5()
@@ -236,6 +237,7 @@ pub fn render_tab_bar(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) ->
             .child(
                 div()
                     .id(SharedString::from(format!("tab-pop-{}", tab.id)))
+                    .test_support()
                     .p_0p5()
                     .rounded_full()
                     .hover(move |s| s.bg(hover_pill))
@@ -247,6 +249,7 @@ pub fn render_tab_bar(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) ->
             .child(
                 div()
                     .id(SharedString::from(format!("tab-cls-{}", tab.id)))
+                    .test_support()
                     .p_0p5()
                     .rounded_full()
                     .hover(move |s| s.bg(hover_pill))
@@ -308,33 +311,32 @@ pub fn render_format_toolbar(win: &MarkPureWindow, cx: &mut Context<MarkPureWind
         .bg(rgba_to_hsla(t.bg_secondary))
         .border_b_1()
         .border_color(rgba_to_hsla(t.border))
-        .child(icon_btn("ft-h1", "heading-1", win.tr("toolbar.heading1", "Heading 1"), false, t, cx.listener(|w, _, _, cx| { format_heading_from_toolbar(w, 1); cx.notify(); })))
-        .child(icon_btn("ft-h2", "heading-2", win.tr("toolbar.heading2", "Heading 2"), false, t, cx.listener(|w, _, _, cx| { format_heading_from_toolbar(w, 2); cx.notify(); })))
-        .child(icon_btn("ft-h3", "heading-3", win.tr("toolbar.heading3", "Heading 3"), false, t, cx.listener(|w, _, _, cx| { format_heading_from_toolbar(w, 3); cx.notify(); })))
+        .child(icon_btn("ft-h1", "heading-1", win.tr("toolbar.heading1", "Heading 1"), false, t, cx.listener(|w, _, win, cx| { format_heading_from_toolbar(w, win, cx, 1); cx.notify(); })))
+        .child(icon_btn("ft-h2", "heading-2", win.tr("toolbar.heading2", "Heading 2"), false, t, cx.listener(|w, _, win, cx| { format_heading_from_toolbar(w, win, cx, 2); cx.notify(); })))
+        .child(icon_btn("ft-h3", "heading-3", win.tr("toolbar.heading3", "Heading 3"), false, t, cx.listener(|w, _, win, cx| { format_heading_from_toolbar(w, win, cx, 3); cx.notify(); })))
         .child(tb_divider(t))
-        .child(icon_btn("ft-b", "bold", win.tr("toolbar.bold", "Bold"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "**"); cx.notify(); })))
-        .child(icon_btn("ft-i", "italic", win.tr("toolbar.italic", "Italic"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "*"); cx.notify(); })))
-        .child(icon_btn("ft-s", "strikethrough", win.tr("toolbar.strikethrough", "Strikethrough"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "~~"); cx.notify(); })))
-        .child(icon_btn("ft-c", "code", win.tr("toolbar.inline_code", "Inline Code"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "`"); cx.notify(); })))
-        .child(icon_btn("ft-hl", "highlighter", win.tr("toolbar.highlight", "Highlight"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "=="); cx.notify(); })))
-        .child(icon_btn("ft-sup", "superscript", win.tr("toolbar.superscript", "Superscript"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "^"); cx.notify(); })))
-        .child(icon_btn("ft-sub", "subscript", win.tr("toolbar.subscript", "Subscript"), false, t, cx.listener(|w, _, _, cx| { apply_inline_from_toolbar(w, "~"); cx.notify(); })))
+        .child(icon_btn("ft-b", "bold", win.tr("toolbar.bold", "Bold"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "**"); cx.notify(); })))
+        .child(icon_btn("ft-i", "italic", win.tr("toolbar.italic", "Italic"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "*"); cx.notify(); })))
+        .child(icon_btn("ft-s", "strikethrough", win.tr("toolbar.strikethrough", "Strikethrough"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "~~"); cx.notify(); })))
+        .child(icon_btn("ft-c", "code", win.tr("toolbar.inline_code", "Inline Code"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "`"); cx.notify(); })))
+        .child(icon_btn("ft-hl", "highlighter", win.tr("toolbar.highlight", "Highlight"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "=="); cx.notify(); })))
+        .child(icon_btn("ft-sup", "superscript", win.tr("toolbar.superscript", "Superscript"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "^"); cx.notify(); })))
+        .child(icon_btn("ft-sub", "subscript", win.tr("toolbar.subscript", "Subscript"), false, t, cx.listener(|w, _, win, cx| { apply_inline_from_toolbar(w, win, cx, "~"); cx.notify(); })))
         .child(tb_divider(t))
-        .child(icon_btn("ft-cb", "file-code", win.tr("toolbar.code_block", "Code Block"), false, t, cx.listener(|w, _, _, cx| { insert_block_from_toolbar(w, BlockTemplate::CodeBlock); cx.notify(); })))
-        .child(icon_btn("ft-qt", "quote", win.tr("toolbar.blockquote", "Blockquote"), false, t, cx.listener(|w, _, _, cx| { toggle_list_from_toolbar(w, LinePrefixKind::Blockquote); cx.notify(); })))
+        .child(icon_btn("ft-cb", "file-code", win.tr("toolbar.code_block", "Code Block"), false, t, cx.listener(|w, _, win, cx| { insert_block_from_toolbar(w, win, cx, BlockTemplate::CodeBlock); cx.notify(); })))
+        .child(icon_btn("ft-qt", "quote", win.tr("toolbar.blockquote", "Blockquote"), false, t, cx.listener(|w, _, win, cx| { toggle_list_from_toolbar(w, win, cx, LinePrefixKind::Blockquote); cx.notify(); })))
         .child(tb_divider(t))
-        .child(icon_btn("ft-ul", "list", win.tr("toolbar.bullet_list", "Bullet List"), false, t, cx.listener(|w, _, _, cx| { toggle_list_from_toolbar(w, LinePrefixKind::Bullet); cx.notify(); })))
-        .child(icon_btn("ft-ol", "list-ordered", win.tr("toolbar.ordered_list", "Ordered List"), false, t, cx.listener(|w, _, _, cx| { toggle_list_from_toolbar(w, LinePrefixKind::Ordered); cx.notify(); })))
-        .child(icon_btn("ft-tl", "list-todo", win.tr("toolbar.task_list", "Task List"), false, t, cx.listener(|w, _, _, cx| { toggle_list_from_toolbar(w, LinePrefixKind::Task); cx.notify(); })))
+        .child(icon_btn("ft-ul", "list", win.tr("toolbar.bullet_list", "Bullet List"), false, t, cx.listener(|w, _, win, cx| { toggle_list_from_toolbar(w, win, cx, LinePrefixKind::Bullet); cx.notify(); })))
+        .child(icon_btn("ft-ol", "list-ordered", win.tr("toolbar.ordered_list", "Ordered List"), false, t, cx.listener(|w, _, win, cx| { toggle_list_from_toolbar(w, win, cx, LinePrefixKind::Ordered); cx.notify(); })))
+        .child(icon_btn("ft-tl", "list-todo", win.tr("toolbar.task_list", "Task List"), false, t, cx.listener(|w, _, win, cx| { toggle_list_from_toolbar(w, win, cx, LinePrefixKind::Task); cx.notify(); })))
         .child(tb_divider(t))
-        .child(icon_btn("ft-tbl", "table", win.tr("toolbar.insert_table", "Insert Table"), false, t, cx.listener(|w, _, _, cx| { insert_block_from_toolbar(w, BlockTemplate::Table3x3); cx.notify(); })))
+        .child(icon_btn("ft-tbl", "table", win.tr("toolbar.insert_table", "Insert Table"), false, t, cx.listener(|w, _, win, cx| { insert_block_from_toolbar(w, win, cx, BlockTemplate::Table3x3); cx.notify(); })))
+        // 插入图片：自己的提示弹窗，插进去的是 `![替代文字](地址)`。回归：此前打开的是
+        // 「插入链接」弹窗，点「插入」得到的是一个链接。
         .child(icon_btn("ft-img", "image", win.tr("toolbar.insert_image", "Insert Image"), false, t, cx.listener(|w, _, win, cx| {
-            w.modal_query_input.update(cx, |s, cx| s.set_value("https://", win, cx));
-            w.active_modal = Some(ModalKind::LinkPrompt);
-            w.modal_query_input.update(cx, |s, cx| s.focus(win, cx));
-            cx.notify();
+            open_modal_with_focus(w, ModalKind::ImagePrompt, win, cx);
         })))
-        .child(icon_btn("ft-hr", "minus", win.tr("toolbar.horizontal_rule", "Horizontal Rule"), false, t, cx.listener(|w, _, _, cx| { insert_block_from_toolbar(w, BlockTemplate::HorizontalRule); cx.notify(); })))
+        .child(icon_btn("ft-hr", "minus", win.tr("toolbar.horizontal_rule", "Horizontal Rule"), false, t, cx.listener(|w, _, win, cx| { insert_block_from_toolbar(w, win, cx, BlockTemplate::HorizontalRule); cx.notify(); })))
         .child(tb_divider(t))
         .child(icon_btn("ft-undo", "undo-2", win.tr("action.undo", "Undo"), false, t, |_, w, cx| w.dispatch_action(Box::new(EditUndo), cx)))
         .child(icon_btn("ft-redo", "redo-2", win.tr("action.redo", "Redo"), false, t, |_, w, cx| w.dispatch_action(Box::new(EditRedo), cx)))
@@ -342,6 +344,51 @@ pub fn render_format_toolbar(win: &MarkPureWindow, cx: &mut Context<MarkPureWind
         .child(tb_divider(t))
         .child(icon_btn("ft-focus", "eye", win.tr("toolbar.focus_mode", "Focus Mode"), win.focus_mode, t, cx.listener(|w, _, win, cx| execute_app_command(w, AppCommand::ViewToggleFocusMode, win, cx))))
         .child(icon_btn("ft-zen", "maximize-2", win.tr("toolbar.zen_mode", "Zen Mode"), win.zen_mode, t, cx.listener(|w, _, win, cx| execute_app_command(w, AppCommand::ViewToggleZenMode, win, cx))))
+}
+
+/// 对「当前选区」施加一次编辑的统一入口，格式工具栏、选区浮动条、插入链接 / 图片的
+/// 提示弹窗共用：
+///
+/// 1. 源码区持有焦点时，文档的选区先跟上源码里的选区（源码模式 / 分屏左半里刚用过
+///    源码区时，按钮要作用在用户看得见的位置。回归：加粗落在进入源码模式之前的位置）；
+/// 2. 记下动手前的选区：撤销时光标回到这里，刚格式化的那段文字重新选中；
+/// 3. 改完后，单栏源码模式把结果整份写回源码区（连同选区）。回归：源码模式里点
+///    「加粗」，文档改了，源码区还停在改动前的文字上。
+///
+/// 分屏时渲染前会自己补同步（`sync_split_source`），所以只管单栏源码模式。
+pub fn edit_selection(
+    win: &mut MarkPureWindow,
+    window: &mut Window,
+    cx: &mut Context<MarkPureWindow>,
+    edit: impl FnOnce(&mut TabSession),
+) {
+    win.sync_selection_from_source(window, cx);
+    if let Some(tab) = win.manager.active_tab_mut() {
+        tab.note_selection_before_edit();
+        edit(tab);
+    }
+    if win.view_mode() == ViewMode::Source {
+        win.sync_source_editor_from_tab(window, cx);
+    }
+    win.caret_seen = None;
+    cx.notify();
+}
+
+/// 格式工具栏的四个入口。
+pub fn format_heading_from_toolbar(win: &mut MarkPureWindow, window: &mut Window, cx: &mut Context<MarkPureWindow>, lvl: u8) {
+    edit_selection(win, window, cx, |tab| toggle_heading(tab, lvl, now_ms()));
+}
+
+pub fn apply_inline_from_toolbar(win: &mut MarkPureWindow, window: &mut Window, cx: &mut Context<MarkPureWindow>, marker: &str) {
+    edit_selection(win, window, cx, |tab| toggle_inline_wrap(tab, marker, now_ms()));
+}
+
+pub fn toggle_list_from_toolbar(win: &mut MarkPureWindow, window: &mut Window, cx: &mut Context<MarkPureWindow>, kind: LinePrefixKind) {
+    edit_selection(win, window, cx, |tab| toggle_line_prefix(tab, kind, now_ms()));
+}
+
+pub fn insert_block_from_toolbar(win: &mut MarkPureWindow, window: &mut Window, cx: &mut Context<MarkPureWindow>, tpl: BlockTemplate) {
+    edit_selection(win, window, cx, |tab| insert_block_template(tab, tpl, now_ms()));
 }
 
 pub fn close_tab_checked(

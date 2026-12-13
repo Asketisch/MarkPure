@@ -86,6 +86,17 @@ pub enum WorkspaceEffect {
     MarkConflict(String),
 }
 
+/// 两个路径是否指向同一个文件：字面相等，或规范化后相等。标签页可能记的是相对
+/// 路径（命令行、拖入的文件），而文件监视报的是绝对路径——只比字面量的话这些标签页
+/// 永远不会随外部修改重载。规范化失败（文件已不存在）时退回字面量比较。
+fn same_path(a: &str, b: &str) -> bool {
+    a == b
+        || match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+}
+
 /// 单一决策函数：任何意图都走这里，保证步骤不被漏掉。
 pub fn plan(state: &mut WorkspaceSnapshot, intent: WorkspaceIntent) -> Vec<WorkspaceEffect> {
     use WorkspaceEffect as E;
@@ -188,7 +199,7 @@ pub fn plan(state: &mut WorkspaceSnapshot, intent: WorkspaceIntent) -> Vec<Works
         }
         I::ExternalChange { workspace_id, path } => {
             let mut fx = vec![E::RefreshRoot(workspace_id)];
-            for tab in state.open_tabs.iter().filter(|t| t.path == path) {
+            for tab in state.open_tabs.iter().filter(|t| same_path(&t.path, &path)) {
                 if tab.dirty {
                     fx.push(E::MarkConflict(tab.id.clone()));
                 } else {
@@ -204,6 +215,39 @@ pub fn plan(state: &mut WorkspaceSnapshot, intent: WorkspaceIntent) -> Vec<Works
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 相对路径的标签页与绝对路径的外部变更事件指向同一个文件时也算命中。
+    /// 回归：只比字面量，这些标签页永远不会随外部修改重载。
+    #[test]
+    fn external_change_matches_tabs_opened_with_a_relative_path() {
+        let absolute = std::env::current_dir().unwrap().join("Cargo.toml");
+        assert!(absolute.exists(), "测试在包目录下运行");
+        let mut snapshot = WorkspaceSnapshot::new(
+            vec![],
+            None,
+            Default::default(),
+            false,
+            vec![],
+            vec![OpenTabInfo { id: "tab-1".into(), path: "Cargo.toml".into(), dirty: false }],
+        );
+        let effects = plan(
+            &mut snapshot,
+            WorkspaceIntent::ExternalChange { workspace_id: "w".into(), path: absolute.to_string_lossy().to_string() },
+        );
+        assert!(effects.contains(&WorkspaceEffect::ReloadTab("tab-1".into())), "{effects:?}");
+    }
+
+    #[test]
+    fn same_path_accepts_both_spellings_and_falls_back_to_literals() {
+        let cwd = std::env::current_dir().unwrap();
+        let absolute = cwd.join("Cargo.toml").to_string_lossy().to_string();
+        assert!(same_path("Cargo.toml", &absolute));
+        assert!(same_path(&absolute, &absolute));
+        assert!(!same_path("Cargo.toml", &cwd.join("Cargo.lock").to_string_lossy()));
+        // 不存在的路径规范化失败：退回字面量比较。
+        assert!(same_path("no/such/file", "no/such/file"));
+        assert!(!same_path("no/such/file", &cwd.join("no/such/file").to_string_lossy()));
+    }
 
     fn root(id: &str, path: &str) -> WorkspaceRoot {
         WorkspaceRoot { id: id.into(), path: path.into(), name: id.into(), added_at: 0 }

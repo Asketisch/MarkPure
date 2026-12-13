@@ -23,6 +23,10 @@ pub struct BranchNode {
     pub child_ids: Vec<String>,
     pub snapshot: Rope,
     pub selection: Selection,
+    /// 这一步编辑动手之前的选区。
+    /// 撤销回到父节点时光标回到这里：刚被格式化的那段文字重新选中。没有记录
+    /// （非用户输入触发的改动）时为 `None`，撤销沿用父节点的选区。
+    pub selection_before: Option<Selection>,
     pub custom_label: Option<String>,
     pub preview: String,
     pub timestamp_ms: u64,
@@ -57,6 +61,8 @@ pub struct UndoTree {
     pub current_id: String,
     pub max_nodes: usize,
     pub next_id: u64,
+    /// 用户输入开始时记下、还没随快照存进节点的选区（见 `note_selection_before_edit`）。
+    pending_before: Option<Selection>,
 }
 
 impl Default for UndoTree {
@@ -73,6 +79,7 @@ impl UndoTree {
             current_id: String::new(),
             max_nodes: max_nodes.max(2),
             next_id: 1,
+            pending_before: None,
         }
     }
 
@@ -84,6 +91,7 @@ impl UndoTree {
             child_ids: Vec::new(),
             snapshot,
             selection,
+            selection_before: None,
             custom_label: None,
             preview,
             timestamp_ms,
@@ -98,6 +106,7 @@ impl UndoTree {
             current_id: "b0".to_string(),
             max_nodes: max_nodes.max(2),
             next_id: 1,
+            pending_before: None,
         }
     }
 

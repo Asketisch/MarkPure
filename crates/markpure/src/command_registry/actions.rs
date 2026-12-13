@@ -100,5 +100,6 @@ gpui_kit::actions!(
         InsertTocStub,
         InsertFootnoteRefStub,
         InsertFoldStub,
+        ViewTogglePreviewModeStub,
     ]
 );

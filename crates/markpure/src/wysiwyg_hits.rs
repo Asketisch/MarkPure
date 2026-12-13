@@ -32,14 +32,9 @@ pub fn handle_hit_action(
             win.active_image_hit = Some(range);
             true
         }
-        HitKind::TableCell { block_index, row, col } => {
-            if let Some(tab) = win.manager.active_tab()
-                && let Some(range) = tab.parsed.ranges.get(block_index).cloned()
-            {
-                win.active_table_hit = Some((range, row, col));
-            }
-            true
-        }
+        // 点单元格只定位光标：表格工具栏挂在光标所在的单元格上（见
+        // `table_cells::table_cell_at`），不在这里另记一份。
+        HitKind::TableCell { .. } => false,
         HitKind::DiagramZoom(src) => {
             win.diagram_zoom_scale = 1.0;
             win.active_modal = Some(crate::state::ModalKind::DiagramZoom(src));

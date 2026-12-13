@@ -92,6 +92,7 @@ mod tests {
             labels: TypesetLabels::default(),
             gutter_width: 0.0,
             line_soft_breaks,
+            visible_y: 0.0..f32::MAX,
         };
         (layout_document(&doc, &opts, &mut cache, &mut ApproxMeasurer), line_fn(md))
     }
@@ -164,6 +165,7 @@ mod tests {
             labels: TypesetLabels::default(),
             gutter_width: 0.0,
             line_soft_breaks: true,
+            visible_y: 0.0..f32::MAX,
         };
         let laid = layout_document(&doc, &opts, &mut cache, &mut ApproxMeasurer);
         let rows = visual_rows(&laid.blocks[0].anchors);

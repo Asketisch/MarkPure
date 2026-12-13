@@ -56,6 +56,7 @@ mod tests {
             labels: TypesetLabels::default(),
             gutter_width: 0.0,
             line_soft_breaks: false,
+            visible_y: 0.0..f32::MAX,
         };
         let laid = layout_document(&doc, &opts, &mut cache, &mut measurer);
         assert!(!laid.blocks.is_empty());
@@ -132,6 +133,7 @@ mod tests {
             labels: TypesetLabels::default(),
             gutter_width: 0.0,
             line_soft_breaks: false,
+            visible_y: 0.0..f32::MAX,
         };
         let mut laid = layout_document(&doc, &opts, &mut cache, &mut m);
         assert!(laid.blocks[0].scroller.is_some());
@@ -261,6 +263,7 @@ mod tests {
                 labels: TypesetLabels::default(),
                 gutter_width: gutter,
                 line_soft_breaks: true,
+                visible_y: 0.0..f32::MAX,
             };
             layout_document(&doc, &opts, cache, &mut m)
         };
@@ -295,6 +298,7 @@ mod tests {
                 labels: TypesetLabels::default(),
                 gutter_width: 0.0,
                 line_soft_breaks: lines,
+                visible_y: 0.0..f32::MAX,
             };
             layout_document(&doc, &opts, &mut cache, &mut m).blocks[0].height
         };
@@ -344,5 +348,83 @@ mod tests {
         // 用窄视口排版：若 `#` 与 `welcome` 同词，则不会在 `#` 后断行。
         // 直接断言展示文本连贯（宽 600 不会拆行，# 与 welcome 相邻）。
         assert!(joined.contains("#welcome"), "`#` 与 `welcome` 应同词连续: {joined:?}");
+    }
+
+    /// 长文档在排版时就按视口取舍图元：离屏块从缓存取轻量副本（高度与位置
+    /// 不变），每帧不再深拷贝全部图元再立刻释放。回归：7800 块的文档每帧
+    /// 仅这一步就花 4ms。
+    #[test]
+    fn long_documents_shed_blocks_far_from_the_viewport_at_layout_time() {
+        let theme = test_theme();
+        let folded = HashSet::new();
+        let mut md = String::new();
+        for i in 0..600 {
+            md.push_str(&format!("Paragraph line number {i}.\n\n"));
+        }
+        let doc = parse_document(&md, false);
+        let mut cache = LayoutCache::default();
+        let lay = |visible: std::ops::Range<f32>, cache: &mut LayoutCache| {
+            let opts = TypesetOptions {
+                viewport_width: 480.0,
+                base_size: 16.0,
+                text_width: TextWidth::Standard,
+                theme: &theme,
+                theme_hash: 2,
+                live_override: None,
+                folded_headings: &folded,
+                labels: TypesetLabels::default(),
+                gutter_width: 0.0,
+                line_soft_breaks: false,
+                visible_y: visible,
+            };
+            layout_document(&doc, &opts, cache, &mut ApproxMeasurer)
+        };
+
+        // 需要整篇图元的调用方传 `0.0..MAX`：一块都不释放。
+        let whole = lay(0.0..f32::MAX, &mut cache);
+        assert!(whole.blocks.iter().all(|b| !b.shed && !b.items.is_empty()));
+
+        // 缓存已预热：这一帧只给视口附近的块带图元。
+        let view = 16_000.0..16_600.0;
+        let windowed = lay(view.clone(), &mut cache);
+        assert_eq!(windowed.tops, whole.tops, "各块位置不变");
+        assert_eq!(windowed.total_height, whole.total_height, "文档总高度不变");
+        let shed = windowed.blocks.iter().filter(|b| b.shed).count();
+        assert!(shed > whole.blocks.len() / 2, "多数块不带图元（{shed}/{}）", whole.blocks.len());
+        for (i, b) in windowed.blocks.iter().enumerate() {
+            let top = windowed.tops[i];
+            if top + b.height >= view.start && top <= view.end {
+                assert!(!b.shed && !b.items.is_empty(), "块 {i} 在视口内，必须带图元");
+            }
+        }
+        assert!(windowed.blocks[0].shed, "视口上方远端的块不带图元");
+        assert!(windowed.blocks.last().unwrap().shed, "视口下方远端的块不带图元");
+
+        // 缓存本身不受影响：视口移回去时图元还在。
+        let back = lay(0.0..600.0, &mut cache);
+        assert!(!back.blocks[0].shed && !back.blocks[0].items.is_empty());
+    }
+
+    /// 短文档（块数不超过 SHED_BLOCKS）无论视口在哪都整篇带图元。
+    #[test]
+    fn short_documents_keep_every_block_regardless_of_the_viewport() {
+        let theme = test_theme();
+        let folded = HashSet::new();
+        let doc = parse_document("第一段\n\n第二段\n\n第三段\n", false);
+        let opts = TypesetOptions {
+            viewport_width: 480.0,
+            base_size: 16.0,
+            text_width: TextWidth::Standard,
+            theme: &theme,
+            theme_hash: 2,
+            live_override: None,
+            folded_headings: &folded,
+            labels: TypesetLabels::default(),
+            gutter_width: 0.0,
+            line_soft_breaks: false,
+            visible_y: 100_000.0..100_600.0,
+        };
+        let laid = layout_document(&doc, &opts, &mut LayoutCache::default(), &mut ApproxMeasurer);
+        assert!(laid.blocks.iter().all(|b| !b.shed && !b.items.is_empty()));
     }
 }

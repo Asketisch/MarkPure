@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, ElementId, ElementInputHandler, Keystroke, KeyDownEvent, KeyUpEvent,
-    Modifiers, Window, test::{TestInput, TestWindowExt as _},
+    App, ElementId, ElementInputHandler, InputHandler as _, Keystroke, KeyDownEvent, KeyUpEvent,
+    Modifiers, Window, point, px, test::{TestInput, TestWindowExt as _},
 };
 use markpure::commands_exec::{execute_app_command, open_path_in_manager};
 use mt_core::keymap::load_keybindings;
@@ -67,6 +67,15 @@ impl E2eApp {
         let id = id.into();
         self.step(format!("right_click {id:?}"), |app| {
             app.with_raw(|window, cx| window.right_click(id.clone(), cx));
+        })
+    }
+
+    /// 点击一个已注册元素内、相对它左上角 `(dx, dy)` 偏移处的点（比如背景层露出来的
+    /// 边角）。偏移必须落在元素范围内。
+    pub fn click_at(&mut self, id: impl Into<ElementId>, dx: f32, dy: f32) -> &mut Self {
+        let id = id.into();
+        self.step(format!("click {id:?} at +({dx:.0}, {dy:.0})"), move |app| {
+            app.with_raw(|window, cx| window.click_at(id.clone(), point(px(dx), px(dy)), cx));
         })
     }
 
@@ -151,14 +160,84 @@ impl E2eApp {
     /// 与系统输入法上屏（中文、日文、标注拼音）是同一条路径。
     pub fn ime_commit(&mut self, text: &str) -> &mut Self {
         self.step(format!("ime_commit {}", preview(text)), |app| {
+            with_ime(app, |input, cx| input.commit_text(text, cx));
+        })
+    }
+
+    /// 向当前获得焦点的输入框（查找栏、命令面板、快速切换器）敲一段文字。
+    /// 输入框自己消费按键，不会落到编辑区的按键监听器上。
+    pub fn type_into_focused(&mut self, text: &str) -> &mut Self {
+        self.step(format!("type into focused input {text:?}"), |app| {
+            app.with_raw(|window, cx| window.input(text, cx));
+            app.cx.run_until_parked();
+        })
+    }
+
+    /// 在源码编辑器（源码模式或分屏左半）的当前光标处输入。只把键盘焦点交给源码区，
+    /// 不移动它的光标（等同用户用 Tab 把焦点切过去再敲键盘）。
+    pub fn type_in_source(&mut self, text: &str) -> &mut Self {
+        self.step(format!("type in source editor {text:?}"), |app| {
+            app.update_entity(|win, window, cx| {
+                win.source_editor.update(cx, |s, cx| s.focus(window, cx));
+            });
+            app.type_in_scope("source-editor", text);
+        })
+    }
+
+    /// 在某个已登记容器里的输入框中输入（查找栏的查询 / 替换框、命令面板等）。
+    /// 输入框必须已经持有焦点——先用 [`E2eApp::click`] 点进去，或用打开它的命令。
+    pub fn type_in_scope(&mut self, scope_id: &'static str, text: &str) -> &mut Self {
+        self.step(format!("type {text:?} into {scope_id:?}"), |app| {
+            let mut found = false;
+            app.with_raw(|window, cx| {
+                let mut scope = window.within(scope_id);
+                found = scope.try_find("input-state").is_some();
+                if found {
+                    scope.input(text, cx);
+                }
+            });
+            if !found {
+                app.trace.fail(format!("input element inside {scope_id:?}"), format!("no observed input-state inside {scope_id:?}"));
+            }
+            app.cx.run_until_parked();
+        })
+    }
+
+    /// 输入法开始组字（预编辑）：走 `EntityInputHandler::replace_and_mark_text_in_range`，
+    /// 与系统输入法弹出候选窗时是同一条路径。预编辑文本不进文档。
+    pub fn ime_compose(&mut self, text: &str) -> &mut Self {
+        self.step(format!("ime_compose {text:?}"), |app| {
+            with_ime(app, |input, cx| input.compose_text(None, text, None, cx));
+        })
+    }
+
+    /// 输入法把组好的字上屏：系统会带着「被标记区间」调用提交，等同候选词选中。
+    pub fn ime_commit_marked(&mut self, text: &str) -> &mut Self {
+        self.step(format!("ime_commit_marked {text:?}"), |app| {
+            let marked = app.read(|win, _| {
+                win.manager.active_tab().and_then(|t| t.ime_preedit.as_ref().map(|p| p.encode_utf16().count()))
+            });
             let entity = app.entity.clone();
             let canvas = app.read(|win, _| win.last_canvas_bounds);
             app.with_raw(|window, cx| {
                 let bounds = canvas.unwrap_or_else(|| window.bounds());
-                let mut input = TestInput::new(ElementInputHandler::new(bounds, entity.clone()), window);
-                input.commit_text(text, cx);
+                let mut handler = ElementInputHandler::new(bounds, entity.clone());
+                let start = handler.selected_text_range(false, window, cx).map(|s| s.range.start).unwrap_or(0);
+                let range = marked.map(|len| start..start + len);
+                handler.replace_text_in_range(range, text, window, cx);
             });
+            app.pump();
         })
+    }
+
+    /// 输入法放弃组字。
+    pub fn ime_cancel(&mut self) -> &mut Self {
+        self.step("ime_cancel", |app| with_ime(app, |input, cx| input.compose_text(None, "", None, cx)))
+    }
+
+    /// 系统剪贴板里的文字。
+    pub fn clipboard_text(&mut self) -> Option<String> {
+        self.with_raw(|_, cx| cx.read_from_clipboard().and_then(|item| item.text().map(|s| s.to_string())))
     }
 
     /// 拨快虚拟时钟：自动保存、防抖这类定时逻辑由此触发，不需要真的等待。
@@ -195,6 +274,18 @@ impl E2eApp {
             }
         })
     }
+}
+
+/// 以编辑区的输入处理器身份执行一次输入法调用。
+fn with_ime(app: &mut E2eApp, f: impl FnOnce(&mut TestInput<'_>, &mut App)) {
+    let entity = app.entity.clone();
+    let canvas = app.read(|win, _| win.last_canvas_bounds);
+    app.with_raw(|window, cx| {
+        let bounds = canvas.unwrap_or_else(|| window.bounds());
+        let mut input = TestInput::new(ElementInputHandler::new(bounds, entity.clone()), window);
+        f(&mut input, cx);
+    });
+    app.pump();
 }
 
 /// 命令当前生效的加速器（配置风格，例如 `CmdOrCtrl+S`）。

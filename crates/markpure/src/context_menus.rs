@@ -25,6 +25,7 @@ pub fn ctx_item(
     let hover_bg = rgba_to_hsla(mix_rgba(t.text, t.bg, 0.08));
     div()
         .id(id)
+        .test_support()
         .px_2p5()
         .py_1()
         .rounded_md()

@@ -200,6 +200,7 @@ pub fn layout_table(
         source_range: range.clone(),
         start_line: 0,
         block_hash: 0,
+        block_index: 0,
         shed: false,
     }
 }

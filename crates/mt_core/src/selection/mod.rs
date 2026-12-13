@@ -116,6 +116,11 @@ impl Selection {
         self.ranges.is_empty()
     }
 
+    /// 每个光标都落在 `len` 个字符以内（撤销要恢复的旧选区先校验再用）。
+    pub fn within(&self, len: usize) -> bool {
+        self.primary_index < self.ranges.len() && self.ranges.iter().all(|r| r.anchor <= len && r.head <= len)
+    }
+
     pub fn len(&self) -> usize {
         self.ranges.len()
     }

@@ -71,6 +71,7 @@ pub fn render_settings_modal(win: &MarkPureWindow, cx: &mut Context<MarkPureWind
         nav = nav.child(
             h_flex()
                 .id(SharedString::from(format!("st-nav-{idx}")))
+                .test_support()
                 .px_2p5()
                 .py_1p5()
                 .gap_2()

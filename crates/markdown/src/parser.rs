@@ -5,7 +5,7 @@ use regex::Regex;
 pub use pulldown_cmark::{Event, Tag, TagEnd, HeadingLevel};
 
 /// 预编译的 wiki 风格链接正则：`[[页面名]]` 或 `[[页面名|别名]]`
-static WIKILINK_RE: Lazy<Regex> = Lazy::new(|| {
+pub(crate) static WIKILINK_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]").unwrap()
 });
 
@@ -15,7 +15,7 @@ static WIKILINK_RE: Lazy<Regex> = Lazy::new(|| {
 /// CJK 标签。
 /// `regex` 不支持 lookbehind，「前面不能紧跟 `#` 或单词字符」的
 /// 校验改在 `extract_tags` 里按字符手动完成（见下方 filter_map）。
-static TAG_RE: Lazy<Regex> = Lazy::new(|| {
+pub(crate) static TAG_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"#(\p{Alphabetic}[\p{Alphabetic}\p{N}_/-]*)").unwrap()
 });
 

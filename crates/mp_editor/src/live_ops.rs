@@ -55,6 +55,17 @@ pub fn insert_text_with_options(tab: &mut TabSession, text: &str, auto_close: bo
         }
     }
 
+    // 1.5 空白单元格的起始处：让过一格占位空白再插入（`|‸  |` → `| 新 |`，
+    //     列宽不变，见 [`crate::table_cells::skip_cell_placeholder`]）。
+    if !text.starts_with(char::is_whitespace)
+        && tab.selection.len() == 1
+        && tab.selection.primary().is_some_and(|r| r.is_cursor)
+        && let Some(head) = tab.selection.primary_position()
+        && let Some(head) = crate::table_cells::skip_cell_placeholder(&tab.document, head)
+    {
+        tab.selection = Selection::single(head);
+    }
+
     // 2. 单字符自动闭合/跳过/包裹
     if auto_close && text.chars().count() == 1 {
         let ch = text.chars().next().unwrap();
@@ -105,7 +116,7 @@ pub fn insert_text_with_options(tab: &mut TabSession, text: &str, auto_close: bo
     tab.commit_snapshot(ts_ms);
 }
 
-fn is_caret_in_code(tab: &TabSession, head_char: usize) -> bool {
+pub(crate) fn is_caret_in_code(tab: &TabSession, head_char: usize) -> bool {
     let head_byte = tab.document.char_to_byte(head_char);
     tab.parsed.blocks.iter().enumerate().any(|(i, b)| {
         matches!(b, markdown::ast::MdBlock::CodeBlock { .. })
@@ -141,7 +152,8 @@ pub fn delete_forward(tab: &mut TabSession, ts_ms: u64) {
 }
 
 /// 智能回车：续写无序列表 / 任务清单 / 自增有序列表 / 引用块；空列表项再按回车自动退出列表。
-pub fn smart_enter(tab: &mut TabSession, ts_ms: u64) {
+/// 代码块里另起一行并沿用缩进（见 [`crate::code_edit`]）。`unit` 是一级缩进的文本。
+pub fn smart_enter(tab: &mut TabSession, unit: &str, ts_ms: u64) {
     if tab.selection.len() > 1 {
         insert_text_with_options(tab, "\n", false, ts_ms);
         return;
@@ -152,6 +164,11 @@ pub fn smart_enter(tab: &mut TabSession, ts_ms: u64) {
         tab.document.replace(start, end, &format!("{emoji}\n"));
         tab.selection = Selection::single(start + emoji.chars().count() + 1);
         tab.commit_snapshot(ts_ms);
+        return;
+    }
+
+    // 代码块里：另起一行并沿用缩进，不续写列表 / 引用标记。
+    if crate::code_edit::enter_in_code(tab, unit, ts_ms) {
         return;
     }
 
@@ -208,16 +225,20 @@ fn detect_continuation(line: &str, col_chars: usize) -> Option<(String, String, 
     None
 }
 
-/// 智能 Tab / Shift+Tab：在表格行内跳至上一/下一单元格；否则执行缩进/反缩进。
+/// 智能 Tab / Shift+Tab：在表格行内跳至上一/下一单元格，末行末格追加新行；
+/// 否则执行缩进/反缩进。
 pub fn smart_tab(tab: &mut TabSession, shift: bool, soft_tabs: bool, tab_size: u8, ts_ms: u64) {
     let head = tab.selection.primary_position().unwrap_or(0);
     let line = tab.document.char_to_line(head);
     let text = tab.document.line_text(line);
-    if text.trim_start().starts_with('|')
-        && let Some(next_pos) = step_table_cell(&tab.document, head, shift)
-    {
-        tab.selection = Selection::single(next_pos);
-        return;
+    if text.trim_start().starts_with('|') {
+        if let Some(next_pos) = step_table_cell(&tab.document, head, shift) {
+            tab.selection = Selection::single(next_pos);
+            return;
+        }
+        if !shift && append_table_row(tab, ts_ms) {
+            return;
+        }
     }
     let indent_str = if soft_tabs {
         " ".repeat(tab_size.max(2) as usize)
@@ -225,6 +246,15 @@ pub fn smart_tab(tab: &mut TabSession, shift: bool, soft_tabs: bool, tab_size: u
         "\t".to_string()
     };
     let line_start = tab.document.line_to_char(line);
+    // 代码块里的 Tab 一律在光标处缩进：代码行以 `- ` 开头也不是列表项。
+    if !shift
+        && tab.selection.len() == 1
+        && tab.selection.primary().is_some_and(|r| r.is_cursor)
+        && crate::code_edit::caret_on_code_line(tab, head)
+    {
+        insert_text_with_options(tab, &indent_str, false, ts_ms);
+        return;
+    }
     if shift {
         let remove_cnt = if text.starts_with(&indent_str) {
             indent_str.chars().count()
@@ -247,30 +277,96 @@ pub fn smart_tab(tab: &mut TabSession, shift: bool, soft_tabs: bool, tab_size: u
     }
 }
 
-fn step_table_cell(doc: &mt_core::Document, head: usize, backward: bool) -> Option<usize> {
-    let line = doc.char_to_line(head);
-    let max_l = doc.len_lines();
-    let search_lines = if backward {
-        (0..=line).rev().take(3).collect::<Vec<_>>()
-    } else {
-        (line..max_l).take(3).collect::<Vec<_>>()
-    };
-    for l in search_lines {
-        let txt = doc.line_text(l);
-        if !txt.trim_start().starts_with('|') {
-            break;
-        }
-        let ls = doc.line_to_char(l);
-        let pipes: Vec<usize> = txt.char_indices().filter(|&(_, c)| c == '|').map(|(i, _)| ls + txt[..i].chars().count()).collect();
-        if !backward {
-            if let Some(&p) = pipes.iter().find(|&&p| p > head && p + 2 <= ls + txt.chars().count()) {
-                return Some((p + 2).min(ls + txt.chars().count()));
-            }
-        } else if let Some(&p) = pipes.iter().rev().find(|&&p| p + 1 < head) {
-            return Some(p + 2);
-        }
+/// 在表格**末行的最后一格**按 Tab：追加一个同样列数的空行，光标落在新行第一格。
+///
+/// 回归：此前落到缩进分支，往最后一个单元格里塞进了缩进字符。
+/// 光标不在表格的末行（下面还有表格行）或不在表格行上时返回 `false`。
+fn append_table_row(tab: &mut TabSession, ts_ms: u64) -> bool {
+    let head = tab.selection.primary_position().unwrap_or(0);
+    let line = tab.document.char_to_line(head);
+    let is_row = |l: usize| l < tab.document.len_lines() && tab.document.line_text(l).trim_start().starts_with('|');
+    if !is_row(line) || is_row(line + 1) {
+        return false;
     }
-    None
+    let text = tab.document.line_text(line);
+    // `| 一 | 二 |` 的竖线数比列数多一。
+    let columns = text.chars().filter(|&c| c == '|').count().saturating_sub(1).max(1);
+    // 每格是「三格空白 + 闭合竖线」，开头再补一个起始竖线：`|   |   |`。
+    let row = format!("|{}", "   |".repeat(columns));
+    let row_start = tab.document.line_to_char(line);
+    // 末行没有换行符时先补一个，新行才另起一行。
+    let added = if text.ends_with('\n') { row } else { format!("\n{row}") };
+    tab.document.insert(row_start + text.chars().count(), &added);
+    // 新行第一格的内容起点（与 Tab 的落点同一套坐标）。
+    let new_line = line + 1;
+    let first_pipe = tab.document.line_to_char(new_line);
+    tab.selection = Selection::single(crate::table_cells::cell_content_start(&tab.document, new_line, first_pipe));
+    tab.commit_snapshot(ts_ms);
+    true
+}
+
+/// 表格里的单元格跳转，返回目标位置（字符偏移）。坐标与表格工具栏共用
+/// [`crate::table_cells`]。
+///
+/// - 向后：同一行里光标右边最近的分隔符之后；已在行末格则到下一表格行的第一格；
+///   没有下一行返回 `None`（由调用方决定是否追加新行）。
+/// - 向前：直接到上一格（与电子表格一致，不先回到本格开头）；已在行首格则到
+///   上一表格行的最后一格（回归：此前原地不动）；没有上一行返回 `None`。
+///
+/// `| --- | --- |` 分隔行不算表格行：光标不会落进去（回归：此前 Shift+Tab 会把
+/// 光标带进分隔行）。
+fn step_table_cell(doc: &mt_core::Document, head: usize, backward: bool) -> Option<usize> {
+    use crate::table_cells::{cell_content_start, cell_index, pipes_of};
+
+    let max_l = doc.len_lines();
+    let line = doc.char_to_line(head);
+    // 表格行：以竖线开头，且不是 `| --- | :-: |` 这样的分隔行。
+    let is_row = |l: usize| -> bool {
+        let txt = doc.line_text(l);
+        let trimmed = txt.trim();
+        if l >= max_l || !trimmed.starts_with('|') {
+            return false;
+        }
+        let delimiter = trimmed.trim_matches('|').split('|').all(|cell| {
+            let cell = cell.trim();
+            !cell.is_empty() && cell.chars().all(|c| c == '-' || c == ':')
+        });
+        !delimiter
+    };
+    // 从 `from` 起向上 / 向下找相邻的表格行（中间只允许隔着分隔行或表格行）。
+    let neighbor_row = |from: usize, down: bool| -> Option<usize> {
+        let mut l = if down { from + 1 } else { from.checked_sub(1)? };
+        loop {
+            if is_row(l) {
+                return Some(l);
+            }
+            if l >= max_l || !doc.line_text(l).trim().starts_with('|') {
+                return None;
+            }
+            l = if down { l + 1 } else { l.checked_sub(1)? };
+        }
+    };
+    let pipes = pipes_of(doc, line);
+    if !backward {
+        // 光标停在分隔竖线上也算还在左边那一格里；行尾的闭合竖线后面没有格子。
+        let last = pipes.len().saturating_sub(1);
+        if let Some(&p) = pipes.iter().take(last).find(|&&p| p >= head) {
+            return Some(cell_content_start(doc, line, p));
+        }
+        // 已在行末格：到下一表格行的第一格。
+        return neighbor_row(line, true).and_then(|l| pipes_of(doc, l).first().map(|&p| cell_content_start(doc, l, p)));
+    }
+    // 向前：本行上一格。
+    if let Some(here) = cell_index(&pipes, head)
+        && here > 0
+    {
+        return Some(cell_content_start(doc, line, pipes[here - 1]));
+    }
+    // 已在行首格（或行尾闭合竖线之后）：到上一表格行的最后一格。
+    let prev_line = neighbor_row(line, false)?;
+    let prev = pipes_of(doc, prev_line);
+    let pipe = *prev.get(prev.len().checked_sub(2)?)?;
+    Some(cell_content_start(doc, prev_line, pipe))
 }
 
 /// 切换行内 Markdown 包裹标记（`**` / `*` / `~~` / `` ` `` / `==` / `^` / `~`）。

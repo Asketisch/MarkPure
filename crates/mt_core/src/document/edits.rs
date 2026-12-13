@@ -4,6 +4,20 @@ use super::Document;
 use regex::RegexBuilder;
 use ropey::Rope;
 
+/// 词的类别：空白、拉丁词字符、中日韩文字、其余标点符号。同类别的一串字符
+/// 在按词移动时算一个单位；中日韩文字一个字一个单位。
+fn word_kind(c: char) -> u8 {
+    if c.is_whitespace() {
+        0
+    } else if is_cjk_char(c) {
+        2
+    } else if c.is_alphanumeric() || c == '_' {
+        1
+    } else {
+        3
+    }
+}
+
 /// 以字符偏移表示的单次替换编辑。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextEdit {
@@ -195,6 +209,18 @@ impl Document {
 
     /// 统计字数（非中日韩：按空格分词；中日韩：逐字计数）。
     pub fn word_count(&self) -> usize {
+        if let Some((rev, count)) = self.word_count_cache.get()
+            && rev == self.revision
+        {
+            return count;
+        }
+        let count = self.count_words();
+        self.word_count_cache.set(Some((self.revision, count)));
+        count
+    }
+
+    /// 遍历全文数词；结果由 [`Document::word_count`] 按修订号缓存。
+    fn count_words(&self) -> usize {
         let mut count = 0usize;
         let mut in_word = false;
         for ch in self.rope.chars() {
@@ -209,6 +235,66 @@ impl Document {
             }
         }
         count
+    }
+
+    /// 光标向左移一个词后的位置：先跳过左侧空白，再跳过同类字符（一个拉丁词、
+    /// 或一串标点）；中日韩文字逐字成词。
+    pub fn prev_word_boundary(&self, char_idx: usize) -> usize {
+        let rope = &self.rope;
+        let mut i = char_idx.min(rope.len_chars());
+        while i > 0 && rope.char(i - 1).is_whitespace() {
+            i -= 1;
+        }
+        if i == 0 {
+            return 0;
+        }
+        // 中日韩文字：一次一个字。
+        if is_cjk_char(rope.char(i - 1)) {
+            return i - 1;
+        }
+        let kind = word_kind(rope.char(i - 1));
+        while i > 0 && word_kind(rope.char(i - 1)) == kind {
+            i -= 1;
+        }
+        i
+    }
+
+    /// 光标向右移一个词后的位置。按 macOS 惯例落在下一个词的**末尾**：走完
+    /// 当前这一串同类字符，跳过空白，再走完下一个词。
+    pub fn next_word_boundary(&self, char_idx: usize) -> usize {
+        let rope = &self.rope;
+        let len = rope.len_chars();
+        let mut i = char_idx.min(len);
+        if i >= len {
+            return len;
+        }
+        // 中日韩文字：一次一个字。
+        if is_cjk_char(rope.char(i)) {
+            return i + 1;
+        }
+        let kind = word_kind(rope.char(i));
+        // 光标在一串字符上：走完这一串就停，相邻的词、标点各自算一步。
+        if kind != 0 {
+            while i < len && word_kind(rope.char(i)) == kind {
+                i += 1;
+            }
+            return i;
+        }
+        // 光标在空白上：跳过空白，落到下一个词的末尾。
+        while i < len && rope.char(i).is_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            return len;
+        }
+        if is_cjk_char(rope.char(i)) {
+            return i + 1;
+        }
+        let kind = word_kind(rope.char(i));
+        while i < len && word_kind(rope.char(i)) == kind {
+            i += 1;
+        }
+        i
     }
 
     /// 统计字符数（不含空白）。
@@ -283,5 +369,53 @@ mod tests {
         assert_eq!(doc.word_count(), 4);
         doc.set_content("café naïve");
         assert_eq!(doc.word_count(), 2);
+    }
+
+    /// 词数按修订号缓存：每条修改路径都必须让缓存失效，否则状态栏会停在
+    /// 上一次的数字。
+    #[test]
+    fn word_count_follows_every_mutation_path() {
+        let mut doc = Document::from_content("one two", None, Encoding::Utf8);
+        assert_eq!(doc.word_count(), 2);
+        doc.insert(7, " three");
+        assert_eq!(doc.word_count(), 3);
+        doc.replace(0, 3, "1");
+        assert_eq!(doc.word_count(), 3);
+        doc.remove(0, 2);
+        assert_eq!(doc.word_count(), 2);
+        doc.apply_edits(&[TextEdit::new(0, 1, "0 1")]).expect("should apply");
+        assert_eq!(doc.word_count(), 3);
+        doc.restore_rope(Rope::from("only"));
+        assert_eq!(doc.word_count(), 1);
+        doc.set_content("a b c d");
+        assert_eq!(doc.word_count(), 4);
+        // 克隆带着同一个修订号，缓存随克隆走。
+        let clone = doc.clone();
+        assert_eq!(clone.word_count(), 4);
+    }
+
+    /// Option/Alt + ←/→ 的落点：向左到词首，向右（macOS 惯例）到下一个词尾；
+    /// 标点自成一串，中日韩文字逐字成词，越界不 panic。
+    #[test]
+    fn word_boundaries_follow_macos_convention() {
+        let doc = Document::from_content("foo, bar", None, Encoding::Utf8);
+        assert_eq!(doc.next_word_boundary(0), 3, "第一个词的词尾");
+        assert_eq!(doc.next_word_boundary(3), 4, "标点单独一步");
+        assert_eq!(doc.next_word_boundary(4), 8, "跳过空白到下一个词尾");
+        assert_eq!(doc.next_word_boundary(8), 8, "文尾不再前进");
+        assert_eq!(doc.next_word_boundary(99), 8, "越界按文尾处理");
+        assert_eq!(doc.prev_word_boundary(8), 5, "上一个词首");
+        assert_eq!(doc.prev_word_boundary(5), 3, "跳过空白到标点");
+        assert_eq!(doc.prev_word_boundary(3), 0, "词首");
+        assert_eq!(doc.prev_word_boundary(0), 0, "文首不再后退");
+
+        let cjk = Document::from_content("你好 世界", None, Encoding::Utf8);
+        assert_eq!(cjk.next_word_boundary(0), 1, "中日韩文字一次一个字");
+        assert_eq!(cjk.next_word_boundary(2), 4, "跳过空白后仍是下一个字");
+        assert_eq!(cjk.prev_word_boundary(4), 3);
+        assert_eq!(cjk.prev_word_boundary(1), 0);
+
+        let empty = Document::new();
+        assert_eq!((empty.prev_word_boundary(0), empty.next_word_boundary(0)), (0, 0));
     }
 }

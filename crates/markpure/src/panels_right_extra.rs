@@ -1,11 +1,13 @@
 //! 右侧检视面板下半部分：GPU 分支撤销树可视化与工作区全文搜索/两步预览替换。
 
 use crate::actions::{UndoTreeGoToParent, UndoTreePruneCurrent};
-use crate::state::{MarkPureWindow, now_ms};
+use crate::state::MarkPureWindow;
 use crate::theme_bridge::{contrast_fg, mix_rgba, rgba_to_hsla};
+use crate::ui_chrome::observed;
+use crate::workspace_transitions::{WorkspaceIntent, apply as apply_workspace_intent};
 use gpui_kit::{
     Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    PathBuilder, SharedString, StatefulInteractiveElement as _, Styled, Window, canvas,
+    PathBuilder, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, canvas,
     component::{button::{Button, ButtonVariants as _}, h_flex, input::Input, v_flex},
     div, fill, point, px,
 };
@@ -91,6 +93,7 @@ pub fn render_undo_tree_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindo
         nodes_list = nodes_list.child(
             div()
                 .id(SharedString::from(format!("undo-node-{id}")))
+                .test_support()
                 .px_2()
                 .py_1()
                 .rounded_md()
@@ -170,8 +173,9 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
     let mut root = v_flex()
         .p_2()
         .gap_2()
-        .child(Input::new(&win.ws_search_input))
-        .child(Input::new(&win.ws_replace_input))
+        // 两个输入框各包一层带 id 的容器：端到端驱动器按它点进去、在其中打字。
+        .child(div().id("ws-query-field").test_support().child(Input::new(&win.ws_search_input)))
+        .child(div().id("ws-replace-field").test_support().child(Input::new(&win.ws_replace_input)))
         .child(
             h_flex()
                 .gap_1()
@@ -184,7 +188,7 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
         .child(
             h_flex()
                 .gap_1()
-                .child(Button::new("ws-find-btn").secondary().label(win.tr("action.search", "Search").to_string()).on_click(cx.listener(|this, _, _w, cx| {
+                .child(observed("ws-find-btn-hit", Button::new("ws-find-btn").secondary().label(win.tr("action.search", "Search").to_string()).on_click(cx.listener(|this, _, _w, cx| {
                     let q = this.ws_search_input.read(cx).value().to_string();
                     let opts = SearchOptions { case_sensitive: this.ws_case, whole_word: this.ws_whole, use_regex: this.ws_regex, max_depth: Some(10) };
                     match this.hub.search_roots(&this.config, this.ws_search_all_roots, &q, &opts) {
@@ -192,8 +196,8 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
                         Err(e) => this.status_message = Some(e),
                     }
                     cx.notify();
-                })))
-                .child(Button::new("ws-prev-btn").secondary().label(win.tr("search.preview", "Preview").to_string()).on_click(cx.listener(|this, _, _w, cx| {
+                }))))
+                .child(observed("ws-prev-btn-hit", Button::new("ws-prev-btn").secondary().label(win.tr("search.preview", "Preview").to_string()).on_click(cx.listener(|this, _, _w, cx| {
                     let q = this.ws_search_input.read(cx).value().to_string();
                     let r = this.ws_replace_input.read(cx).value().to_string();
                     let opts = SearchOptions { case_sensitive: this.ws_case, whole_word: this.ws_whole, use_regex: this.ws_regex, max_depth: Some(10) };
@@ -202,24 +206,43 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
                         Err(e) => this.status_message = Some(e),
                     }
                     cx.notify();
-                })))
-                .child(Button::new("ws-repl-btn").primary().label(win.tr("action.replace", "Replace").to_string()).on_click(cx.listener(|this, _, _w, cx| {
+                }))))
+                .child(observed("ws-repl-btn-hit", Button::new("ws-repl-btn").primary().label(win.tr("action.replace", "Replace").to_string()).on_click(cx.listener(|this, _, w, cx| {
                     let q = this.ws_search_input.read(cx).value().to_string();
                     let r = this.ws_replace_input.read(cx).value().to_string();
                     let opts = SearchOptions { case_sensitive: this.ws_case, whole_word: this.ws_whole, use_regex: this.ws_regex, max_depth: Some(10) };
                     match this.hub.execute_workspace_replace(&this.config, this.ws_search_all_roots, &q, &r, &opts) {
                         Ok(s) => {
                             this.ws_replace_previews.clear();
-                            this.status_message = Some(this.tr_fmt(
+                            let summary = this.tr_fmt(
                                 "search.replace_done",
                                 "Replaced {n} in {f} files",
                                 &[("n", &s.total_replacements.to_string()), ("f", &s.total_files_modified.to_string())],
-                            ));
+                            );
+                            // 已经打开的文件被改了：干净的标签页立刻重载（不等文件监视），有
+                            // 未保存修改的标记冲突。回归：替换后标签页里还是旧内容，再保存
+                            // 一次就把刚替换的结果盖掉。
+                            let roots = this.config.workspace_roots().to_vec();
+                            let mut files: Vec<String> = s.results.iter().map(|r| r.file_path.clone()).collect();
+                            files.dedup();
+                            for file in files {
+                                let root_id = roots.iter().find(|root| file.starts_with(&root.path)).map(|root| root.id.clone());
+                                if let Some(workspace_id) = root_id {
+                                    apply_workspace_intent(
+                                        this,
+                                        WorkspaceIntent::ExternalChange { workspace_id, path: file },
+                                        Some(w),
+                                        cx,
+                                    );
+                                }
+                            }
+                            // 重载会顺手写一条「Reloaded」状态：替换结果要说在最后。
+                            this.status_message = Some(summary);
                         }
                         Err(e) => this.status_message = Some(e),
                     }
                     cx.notify();
-                }))),
+                })))),
         );
 
     if !win.ws_replace_previews.is_empty() {
@@ -228,6 +251,7 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
             root = root.child(
                 v_flex()
                     .id(SharedString::from(format!("ws-pv-{i}")))
+                    .test_support()
                     .p_1p5()
                     .rounded_md()
                     .bg(rgba_to_hsla(t.bg))
@@ -248,10 +272,13 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
         for (i, m) in res.matches.iter().take(60).enumerate() {
             let p = m.file.clone();
             let line = m.line_number as usize;
+            // 匹配在行内的字节偏移与长度：点结果时把匹配的文字选中。
+            let (column, match_len) = (m.column, m.match_length);
             let fnm = Path::new(&p).file_name().and_then(|s| s.to_str()).unwrap_or(&p).to_string();
             root = root.child(
                 v_flex()
                     .id(SharedString::from(format!("ws-m-{i}")))
+                    .test_support()
                     .p_1p5()
                     .rounded_md()
                     .cursor_pointer()
@@ -259,14 +286,23 @@ pub fn render_search_tab(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
                     .child(div().text_xs().text_color(rgba_to_hsla(t.accent)).child(format!("{fnm}:{line}")))
                     .child(div().text_xs().text_color(rgba_to_hsla(t.text_secondary)).truncate().child(m.content.trim().to_string()))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.manager.open_file(Path::new(&p), None, this.config.editor.soft_breaks, now_ms()).is_ok() {
-                            if let Some(tab) = this.manager.active_tab_mut() {
-                                let ch = tab.document.line_to_char(line.saturating_sub(1));
-                                tab.selection = mt_core::selection::Selection::single(ch);
-                            }
-                            this.sync_source_editor_from_tab(w, cx);
-                            cx.notify();
+                        // 与快速切换器同一个打开入口（最近文件、拼写检查、会话都跟上），
+                        // 并把匹配的文字选中——不只是把光标放到那一行开头；视口在下一帧
+                        // 排版后跟着光标走。
+                        crate::commands_exec::open_path_in_manager(this, Path::new(&p), w, cx);
+                        if let Some(tab) = this.manager.active_tab_mut() {
+                            let bytes = tab.document.len_bytes();
+                            let line_start = tab.document.line_to_byte(line.saturating_sub(1));
+                            let at = |offset: usize| tab.document.byte_to_char((line_start + offset).min(bytes));
+                            let (from, to) = (at(column), at(column + match_len));
+                            tab.selection = mt_core::selection::Selection {
+                                ranges: vec![mt_core::selection::SelectionRange::new(from, to)],
+                                primary_index: 0,
+                            };
                         }
+                        this.sync_source_editor_from_tab(w, cx);
+                        this.caret_seen = None;
+                        cx.notify();
                     })),
             );
         }
@@ -283,6 +319,7 @@ fn toggle_chip(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .test_support()
         .px_1p5()
         .py_0p5()
         .rounded_sm()

@@ -76,6 +76,25 @@ fn test_delete_column() {
     assert_eq!(table.rows[0], vec!["1", "3"]);
 }
 
+/// 分隔行的横线数按表头的字符数补：中文表头不会被按字节数拉宽。
+#[test]
+fn delimiter_fill_counts_characters_not_bytes() {
+    let md = "| 头甲 | 乙 |\n| --- | --- |\n| 一 | 二 |";
+    let result = transform_table(md, &TableOpType::InsertColumnAfter { col_idx: 0 }).unwrap();
+    assert_eq!(result, "| 头甲 |  | 乙 |\n| --- | --- | --- |\n| 一 |  | 二 |");
+}
+
+/// 表格至少留一列：只剩一列时「删列」不改结构（调用方据此判定为无效操作）。
+#[test]
+fn deleting_the_last_column_leaves_the_table_alone() {
+    let md = "| A |\n|---|\n| 1 |";
+    let result = transform_table(md, &TableOpType::DeleteColumn { col_idx: 0 }).unwrap();
+    let table = parse_table(&result).expect("still a table");
+    assert_eq!(table.num_cols(), 1);
+    assert_eq!(table.headers, vec!["A"]);
+    assert_eq!(table.rows[0], vec!["1"]);
+}
+
 #[test]
 fn test_format_alignment() {
     let md = r#"| A | B |

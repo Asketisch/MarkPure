@@ -3,18 +3,17 @@
 pub use crate::state_types::{
     DividerKind, EditorPopup, InspectorTab, ModalKind, SettingsTab, now_ms,
 };
-use crate::i18n_helpers::{default_ui_font, tr_fmt, tr_map, typeset_labels};
+use crate::i18n_helpers::{tr_fmt, tr_map};
 use crate::welcome::welcome_document;
 use crate::theme_bridge::{apply_to_gpui, resolved_theme_hash};
 use crate::wysiwyg_canvas::{HitTarget, ImageOverlay};
-use crate::wysiwyg_gutter::{GUTTER_WIDTH, GutterNumber};
-use crate::wysiwyg_measurer::GpuiMeasurer;
+use crate::wysiwyg_gutter::GutterNumber;
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, Window,
+    AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point, ScrollHandle, Window,
     component::input::{EditorState, InputEvent, InputState},
 };
 use mp_editor::{EditorManager, TabSession, ViewMode, WorkspaceHub};
-use mp_typeset::{LaidDocument, LayoutCache, LayoutRect, TypesetOptions, layout_document};
+use mp_typeset::{LaidDocument, LayoutCache, LayoutRect};
 use mt_core::Document;
 use mt_core::config::AppConfig;
 use mt_core::dirs::app_config_dir;
@@ -48,7 +47,6 @@ pub struct MarkPureWindow {
     pub last_gutter: Vec<GutterNumber>,
     pub hovered_block: Option<usize>,
     pub active_image_hit: Option<Range<usize>>,
-    pub active_table_hit: Option<(Range<usize>, usize, usize)>,
     pub show_sidebar: bool,
     pub show_tab_bar: bool,
     pub show_toolbar: bool,
@@ -93,6 +91,14 @@ pub struct MarkPureWindow {
     pub ws_whole: bool,
     pub column_drag_start: Option<Point<Pixels>>,
     pub drag_select_anchor: Option<usize>,
+    /// 右侧检视面板滚动容器的句柄：大纲按它的滚动位置只排版附近的行。
+    pub insp_scroll: ScrollHandle,
+    /// 上一帧排版时见到的 `(活动标签页 id, 光标字节)`；变了说明光标挪过，
+    /// 视口要跟着走（见 `state_layout::follow_caret`）。置 `None` 强制下一帧对齐。
+    pub caret_seen: Option<(String, usize)>,
+    /// 源码编辑器上次同步到的 `(标签页 id, 文档修订号, 选区起点, 选区终点)`；分屏时
+    /// 据此判断是否落后。
+    pub(crate) source_synced: Option<(String, u64, usize, usize)>,
     pub focus_handle: FocusHandle,
     pub cached_resolved_theme: ResolvedTheme,
     pub cached_theme_hash: u64,
@@ -190,9 +196,20 @@ impl MarkPureWindow {
                 if let Some(tab) = this.manager.active_tab_mut()
                     && tab.document.text_normalized() != text
                 {
+                    // 文档里的选区此刻还是上一次同步过来的：正是这一笔动手之前的位置。
+                    tab.note_selection_before_edit();
                     tab.document.set_content(&text);
-                    tab.commit_snapshot(now_ms());
+                    // 先把源码里的光标 / 选区抄给文档再登记快照：快照存的是「这一步
+                    // 改完之后」的光标，重做回到这个节点时光标才落在对的位置。
+                    this.sync_selection_from_source(_w, cx);
+                    if let Some(tab) = this.manager.active_tab_mut() {
+                        tab.commit_snapshot(now_ms());
+                    }
                     this.spell_errors.clear();
+                    // 这次改动来自源码区：登记修订号，分屏同步不要把它原样写回去。
+                    if let Some(tab) = this.manager.active_tab() {
+                        this.source_synced = Some(crate::state_source_sync::source_key(tab));
+                    }
                     cx.notify();
                 }
             }
@@ -200,8 +217,17 @@ impl MarkPureWindow {
         .detach();
 
         cx.subscribe_in(&find_input, window, |this, _, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Change) {
-                this.refresh_find_matches(cx);
+            match ev {
+                // 边打边筛：当前匹配立刻被选中、滚进视口，回车再去下一个。
+                InputEvent::Change => this.refresh_find_and_select(cx),
+                // 回车跳到下一个匹配，Shift+回车跳到上一个；焦点留在查询框里，连按
+                // 回车逐个匹配往下走。回归：回车后焦点被抢到编辑区，再按一次回车
+                // 往文档里插入了一个换行。Esc 关闭查找栏时才把焦点交还编辑区。
+                InputEvent::PressEnter { shift, .. } => {
+                    crate::editor_pane::jump_find_match(this, if *shift { -1 } else { 1 });
+                    cx.notify();
+                }
+                _ => {}
             }
         })
         .detach();
@@ -246,7 +272,6 @@ impl MarkPureWindow {
             last_caret_screen: None,
             hovered_block: None,
             active_image_hit: None,
-            active_table_hit: None,
             show_sidebar: true,
             show_tab_bar: true,
             show_toolbar: true,
@@ -292,6 +317,9 @@ impl MarkPureWindow {
             last_gutter: Vec::new(),
             column_drag_start: None,
             drag_select_anchor: None,
+            insp_scroll: ScrollHandle::new(),
+            caret_seen: None,
+            source_synced: None,
             focus_handle: cx.focus_handle(),
             cached_resolved_theme: resolved,
             cached_theme_hash: theme_hash,
@@ -371,12 +399,10 @@ impl MarkPureWindow {
         cx.notify();
     }
 
-    pub fn sync_source_editor_from_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.manager.active_tab() else { return; };
-        let txt = tab.document.text_normalized();
-        self.suppress_source_sync = true;
-        self.source_editor.update(cx, |s, cx| s.set_value(txt, window, cx));
-        self.suppress_source_sync = false;
+    /// 重新计算匹配，并把当前匹配选中、滚进视口（查找栏里改查询时用）。
+    pub fn refresh_find_and_select(&mut self, cx: &mut Context<Self>) {
+        self.refresh_find_matches(cx);
+        crate::editor_pane::jump_find_match(self, 0);
     }
 
     pub fn refresh_find_matches(&mut self, cx: &mut Context<Self>) {
@@ -403,56 +429,6 @@ impl MarkPureWindow {
             .unwrap_or(&self.active_locale);
         if let Some(tab) = self.manager.active_tab() {
             self.spell_errors = tab.check_spelling(lang).errors;
-        }
-    }
-
-    /// 编辑视图（所见即所得 / 分屏右半）的行号栏宽度；预览与关闭行号时为 0。
-    pub fn gutter_width(&self) -> f32 {
-        if self.config.editor.line_numbers && self.view_mode() != ViewMode::Preview {
-            GUTTER_WIDTH
-        } else {
-            0.0
-        }
-    }
-
-    pub fn relayout_active_tab(&mut self, viewport_w: f32, window: &Window) {
-        let gutter_width = self.gutter_width();
-        // 编辑视图里段内软换行各占一行，回车才看得到换行、行号才逐行对应；
-        // 预览保持 CommonMark 的折叠。
-        let line_soft_breaks = self.view_mode() != ViewMode::Preview;
-        let Some(tab) = self.manager.active_tab_mut() else {
-            self.laid_doc = LaidDocument::default();
-            return;
-        };
-        let ov = tab.live_override_for_caret();
-        tab.ensure_parsed();
-        let ui_fam = default_ui_font().to_string();
-        let mono_fam = self.config.editor.font_family.clone();
-        let mut measurer = GpuiMeasurer {
-            window,
-            ui_family: ui_fam,
-            mono_family: mono_fam,
-        };
-        let labels = typeset_labels(&self.translations);
-        let opts = TypesetOptions {
-            viewport_width: viewport_w.max(360.0),
-            base_size: (self.config.editor.font_size as f32).clamp(11.0, 32.0),
-            text_width: self.config.editor.text_width,
-            theme: &self.cached_resolved_theme,
-            theme_hash: self.cached_theme_hash,
-            live_override: ov,
-            folded_headings: &tab.folded_headings,
-            labels,
-            gutter_width,
-            line_soft_breaks,
-        };
-        self.laid_doc = layout_document(&tab.parsed, &opts, &mut self.layout_cache, &mut measurer);
-        if self.typewriter_mode {
-            let head_c = tab.selection.primary_position().unwrap_or(0);
-            let head_b = tab.document.char_to_byte(head_c);
-            if let Some((_, y, _)) = self.laid_doc.byte_to_point(head_b) {
-                tab.scroll_y = (y - 260.0).max(0.0);
-            }
         }
     }
 

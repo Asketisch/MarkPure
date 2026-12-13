@@ -10,8 +10,10 @@ mod join;
 pub use actions::*;
 
 use crate::i18n_helpers::tr_map;
+use crate::state::MarkPureWindow;
 use gpui_kit::{
-    App, KeyBinding as GpuiKeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SystemMenuType,
+    App, Focusable as _, KeyBinding as GpuiKeyBinding, KeyBindingContextPredicate, Menu, MenuItem,
+    SystemMenuType,
 };
 use mt_core::keymap::{KeyBinding as CfgKeyBinding, default_accelerator};
 use std::collections::HashMap;
@@ -31,16 +33,22 @@ pub fn register_join_actions(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     use gpui_kit::{AppContext as _, InteractiveElement as _, TaskExt as _};
     use crate::commands_exec::{
-        apply_inline_from_toolbar, open_modal_with_focus, wysiwyg_copy, wysiwyg_cut, wysiwyg_paste,
-        wysiwyg_select_all,
+        open_modal_with_focus, wysiwyg_copy, wysiwyg_cut, wysiwyg_paste, wysiwyg_select_all,
     };
     use crate::state::MarkPureWindow;
+    use crate::toolbar::apply_inline_from_toolbar;
 
     let mut root = div_root;
     // Escape 收走浮层：模态 / 自动补全弹层打开时关闭它（见 bind_escape_dismissal）。
     use crate::command_registry::actions::DismissOverlay;
-    root = root.on_action(cx.listener(|w, _: &DismissOverlay, _, cx| {
-        let changed = w.active_modal.take().is_some() || w.popup_menu.take().is_some();
+    root = root.on_action(cx.listener(|w, _: &DismissOverlay, window, cx| {
+        let mut changed = w.active_modal.take().is_some() || w.popup_menu.take().is_some();
+        // 没有浮层时 Escape 关闭查找栏，键盘焦点交还编辑区。
+        if !changed && w.find_open {
+            w.find_open = false;
+            w.focus_handle.focus(window, cx);
+            changed = true;
+        }
         if changed {
             w.popup_selected_idx = 0;
             cx.notify();
@@ -48,23 +56,54 @@ pub fn register_join_actions(
     }));
     for e in join::COMMANDS {
         let action = (e.action)();
+        // 作用于文档内容的条目（Wysiwyg 作用域）先过一道闸门：焦点在别的文本框里时
+        // 让开。键位本身带作用域条件，但原生菜单的快捷键给同一动作另注册了不带条件
+        // 的绑定，并且排在输入框自己的同名绑定前面——动作处理器默认停止传播，这里
+        // 一执行，输入框的全选 / 复制 / 粘贴 / 撤销就永远轮不到。所以闸门拒绝时还要
+        // 把事件继续传下去。源码编辑器自己处理剪贴板的几条同理（见
+        // `document_edit_allowed`）。
+        let doc_edit = e.scope == join::Scope::Wysiwyg;
+        let source_owns = doc_edit
+            && matches!(e.handler, join::Handler::Copy | join::Handler::Cut | join::Handler::Paste | join::Handler::SelectAll);
+        let allowed = move |w: &MarkPureWindow, window: &gpui_kit::Window, cx: &App| {
+            !doc_edit || document_edit_allowed(w, window, cx, source_owns)
+        };
+        macro_rules! gated {
+            ($w:ident, $window:ident, $cx:ident, $run:expr) => {
+                if allowed($w, $window, $cx) {
+                    $run
+                } else {
+                    $cx.propagate();
+                }
+            };
+        }
         root = match e.handler {
             join::Handler::AppCommand => {
                 let cmd = e.cmd.expect("AppCommand handler must carry a command");
                 root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, window, cx| {
-                    crate::commands_exec::execute_app_command(w, cmd, window, cx);
+                    gated!(w, window, cx, crate::commands_exec::execute_app_command(w, cmd, window, cx));
                 }))
             }
             join::Handler::Inline(marker) => {
-                root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, _, cx| {
-                    apply_inline_from_toolbar(w, marker);
-                    cx.notify();
+                root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, window, cx| {
+                    gated!(w, window, cx, {
+                        apply_inline_from_toolbar(w, window, cx, marker);
+                        cx.notify();
+                    });
                 }))
             }
-            join::Handler::Copy => root.on_boxed_action(&*action, cx.listener(|w, _: &dyn gpui_kit::Action, _, cx| wysiwyg_copy(w, cx))),
-            join::Handler::Cut => root.on_boxed_action(&*action, cx.listener(|w, _: &dyn gpui_kit::Action, _, cx| wysiwyg_cut(w, cx))),
-            join::Handler::Paste => root.on_boxed_action(&*action, cx.listener(|w, _: &dyn gpui_kit::Action, _, cx| wysiwyg_paste(w, cx))),
-            join::Handler::SelectAll => root.on_boxed_action(&*action, cx.listener(|w, _: &dyn gpui_kit::Action, _, cx| wysiwyg_select_all(w, cx))),
+            join::Handler::Copy => root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, window, cx| {
+                gated!(w, window, cx, wysiwyg_copy(w, cx));
+            })),
+            join::Handler::Cut => root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, window, cx| {
+                gated!(w, window, cx, wysiwyg_cut(w, cx));
+            })),
+            join::Handler::Paste => root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, window, cx| {
+                gated!(w, window, cx, wysiwyg_paste(w, cx));
+            })),
+            join::Handler::SelectAll => root.on_boxed_action(&*action, cx.listener(move |w, _: &dyn gpui_kit::Action, window, cx| {
+                gated!(w, window, cx, wysiwyg_select_all(w, cx));
+            })),
             join::Handler::ToggleTabBar => root.on_boxed_action(&*action, cx.listener(|w, _: &dyn gpui_kit::Action, _, cx| {
                 w.show_tab_bar = !w.show_tab_bar;
                 cx.notify();
@@ -95,6 +134,30 @@ pub fn register_join_actions(
         };
     }
     root
+}
+
+/// 焦点是否在某个文本输入框（gpui-component 的 `Input` / 多行 `Editor`）里。
+fn text_input_focused(window: &gpui_kit::Window) -> bool {
+    window.context_stack().iter().any(|context| context.contains("Input"))
+}
+
+/// 文档编辑动作此刻能不能作用到文档上。
+///
+/// - 焦点不在任何文本框里（所见即所得编辑区，或没有输入框持有焦点）：可以。
+/// - 焦点在源码编辑器里：文档的选区跟着源码选区走，格式类的动作照常作用；剪贴板
+///   由源码编辑器自己处理（`source_owns`），这里不再做一遍。撤销 / 重做不在此列：
+///   两侧共用文档的撤销树（源码区的每次改动都登记进去，工具栏的格式化也在里面），
+///   源码编辑器自己的历史不包含工具栏改的那几步，各记各的会出现「加粗之后 ⌘Z
+///   撤不掉」。
+/// - 焦点在别的文本框（查找栏、命令面板、设置里的输入框……）里：不行。
+///
+/// 回归：在查找栏里按 ⌘A 全选的是整篇文档；在任意输入框里按 ⌘V 会同时往文档里
+/// 粘一份，⌘C 复制走的是文档选区。
+fn document_edit_allowed(win: &MarkPureWindow, window: &gpui_kit::Window, cx: &App, source_owns: bool) -> bool {
+    if !text_input_focused(window) {
+        return true;
+    }
+    !source_owns && win.source_editor.read(cx).focus_handle(cx).is_focused(window)
 }
 
 /// 一个 id（含历史别名）对应的强类型命令。
@@ -271,6 +334,39 @@ mod tests {
             Some("CmdOrCtrl+B")
         );
         assert_eq!(bold.accel_key.and_then(default_accelerator), None);
+    }
+
+    /// 只有 Wysiwyg 作用域的条目过闸门；全局面上的条目（保存、面板、视图切换）不受
+    /// 焦点位置影响。
+    #[test]
+    fn only_document_editing_entries_are_guarded() {
+        for e in join::COMMANDS {
+            let guarded = e.scope == join::Scope::Wysiwyg;
+            match e.id {
+                "edit.select_all" | "edit.copy" | "edit.paste" | "format.bold" | "edit.undo" => assert!(guarded, "{} 要过闸门", e.id),
+                "file.save" | "tools.command_palette" | "edit.find" | "view.toggle_sidebar" => assert!(!guarded, "{} 是全局的", e.id),
+                _ => {}
+            }
+        }
+    }
+
+    /// Wysiwyg 作用域的绑定在输入框聚焦的上下文栈里不匹配；`!Input` 这种取反条件
+    /// 则直接让绑定失效（菜单快捷键绕过键位这一层，所以处理器另有闸门）。
+    #[test]
+    fn scope_predicates_against_text_input_focus() {
+        let wysiwyg = KeyBindingContextPredicate::parse("MarkPureWysiwyg && vim_mode!=true").unwrap();
+        let no_input = KeyBindingContextPredicate::parse("!Input").unwrap();
+        let mut editor = gpui_kit::KeyContext::default();
+        editor.add("MarkPureWysiwyg");
+        let mut root = gpui_kit::KeyContext::default();
+        root.add("MarkPure");
+        let mut input = gpui_kit::KeyContext::default();
+        input.add("Input");
+
+        assert!(wysiwyg.depth_of(&[root.clone(), input.clone()]).is_none(), "查找栏聚焦时编辑类绑定不匹配");
+        assert!(wysiwyg.depth_of(&[editor.clone()]).is_some(), "编辑区聚焦时匹配");
+        assert!(no_input.depth_of(&[root.clone(), input.clone()]).is_none(), "!Input 在输入框里失效");
+        assert!(no_input.depth_of(&[root]).is_some());
     }
 
     #[test]

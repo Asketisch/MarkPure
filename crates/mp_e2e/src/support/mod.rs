@@ -4,4 +4,5 @@ pub mod app;
 pub mod evidence;
 pub mod expect;
 pub mod input;
+pub mod mouse;
 pub mod ui;

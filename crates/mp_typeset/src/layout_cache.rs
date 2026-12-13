@@ -20,14 +20,24 @@ impl BlockFlags {
     }
 }
 
+/// 缓存条目软上限：超过后淘汰最久未使用的条目，直到降回 `KEEP_ENTRIES`。
+///
+/// 旧实现是「超过 4096 条就整体清空」——块数超过该阈值的文档每一帧都会把缓存
+/// 清空再全文重排，帧耗时在 4096 块处出现断崖（7800 块约是 3120 块的 70 倍）。
+/// 淘汰必须摊还：块数超过上限的文档（如 1.1 万块）首帧写入全部条目，若每次
+/// 插入都做一次「O(n log n) 排序 + 清出一半」，下一帧被清出的块再次未命中、
+/// 再次重排、再次触发淘汰——每帧反复重排半个文档（实测 1.1 万块时空闲帧 258ms）。
+/// 只在条目数翻倍越过上限时整批淘汰一次，摊还后每条插入仍是 O(1)。
+const MAX_ENTRIES: usize = 8192;
+const KEEP_ENTRIES: usize = 4096;
+
 /// 跨帧排版缓存：按 `(block_hash, 排版开关, 量化宽度, theme_hash)` 记忆未改动块。
 #[derive(Debug, Default)]
 pub struct LayoutCache {
-    entries: HashMap<(u64, u8, u32, u64), LaidBlock>,
+    /// 值是 `(最近使用序号, 块)`；序号在每次命中 / 写入时推进，淘汰时留大弃小。
+    entries: HashMap<(u64, u8, u32, u64), (u64, LaidBlock)>,
+    tick: u64,
 }
-
-/// 缓存条目上限：超过后整体清空（块哈希随内容变化，旧条目不会再被命中）。
-const MAX_ENTRIES: usize = 4096;
 
 impl LayoutCache {
     pub fn clear(&mut self) {
@@ -42,16 +52,43 @@ impl LayoutCache {
         self.entries.is_empty()
     }
 
-    pub(crate) fn is_crowded(&self) -> bool {
-        self.entries.len() > MAX_ENTRIES
+    pub(crate) fn get(&mut self, key: (u64, u8, u32, u64)) -> Option<LaidBlock> {
+        self.tick += 1;
+        let slot = self.entries.get_mut(&key)?;
+        slot.0 = self.tick;
+        Some(slot.1.clone())
     }
 
-    pub(crate) fn get(&self, key: (u64, u8, u32, u64)) -> Option<LaidBlock> {
-        self.entries.get(&key).cloned()
+    /// 缓存里这一块的高度（不拷贝）。命中同样计入最近使用。
+    pub(crate) fn height_of(&mut self, key: (u64, u8, u32, u64)) -> Option<f32> {
+        self.tick += 1;
+        let slot = self.entries.get_mut(&key)?;
+        slot.0 = self.tick;
+        Some(slot.1.height)
+    }
+
+    /// 视口远端块的离屏副本：不拷贝图元 / 热区 / 锚点。
+    pub(crate) fn get_shed(&mut self, key: (u64, u8, u32, u64)) -> Option<LaidBlock> {
+        self.tick += 1;
+        let slot = self.entries.get_mut(&key)?;
+        slot.0 = self.tick;
+        Some(slot.1.shed_clone())
     }
 
     pub(crate) fn insert(&mut self, key: (u64, u8, u32, u64), block: LaidBlock) {
-        self.entries.insert(key, block);
+        self.tick += 1;
+        self.entries.insert(key, (self.tick, block));
+        if self.entries.len() > MAX_ENTRIES * 2 {
+            self.evict_coldest();
+        }
+    }
+
+    /// 丢掉最久未使用的条目，只留最近用过的 `KEEP_ENTRIES` 条。
+    fn evict_coldest(&mut self) {
+        let mut ticks: Vec<u64> = self.entries.values().map(|(t, _)| *t).collect();
+        ticks.sort_unstable();
+        let cutoff = ticks[ticks.len() - KEEP_ENTRIES];
+        self.entries.retain(|_, (t, _)| *t > cutoff);
     }
 }
 
@@ -77,6 +114,14 @@ pub fn shed_offscreen(doc: &mut LaidDocument, visible: Range<usize>) {
 mod tests {
     use super::*;
 
+    fn key(i: u64) -> (u64, u8, u32, u64) {
+        cache_key(i, BlockFlags { folded: false, line_soft_breaks: false }, 780, 9)
+    }
+
+    fn block_with_height(h: f32) -> LaidBlock {
+        LaidBlock { height: h, ..Default::default() }
+    }
+
     /// 切换「软换行逐行显示」后同一块不得命中旧缓存：旧行为把折叠标志异或进
     /// 块哈希，再加一个开关时两种排版的图元会串用。
     #[test]
@@ -89,5 +134,28 @@ mod tests {
         assert_ne!(lines, folded);
         // 块哈希相邻的块也不会因标志位异或而撞键。
         assert_ne!(cache_key(42, BlockFlags { folded: true, line_soft_breaks: false }, 780, 9), cache_key(43, BlockFlags { folded: false, line_soft_breaks: false }, 780, 9));
+    }
+
+    /// 超过上限后淘汰的是**最久未使用**的条目，而不是整体清空：视口附近的块
+    /// 每帧都被访问，必须留在缓存里。回归：旧实现一到 4096 条就清空，大文档
+    /// 每帧全文重排。淘汰是摊还的（翻倍越过上限才触发），块数略超上限的文档
+    /// 不会掉进「排了又删、删了又排」的循环。
+    #[test]
+    fn oversized_cache_evicts_coldest_entries_only() {
+        let mut cache = LayoutCache::default();
+        for i in 0..(MAX_ENTRIES as u64 * 3) {
+            cache.insert(key(i), block_with_height(i as f32));
+        }
+        // 翻倍越过上限才整批淘汰一次：条目数受控，最新的条目（视口附近的块每帧都在
+        // 访问）留在缓存里，最老的被丢掉。
+        assert!(cache.len() <= MAX_ENTRIES * 2, "淘汰后应降回上限内: {}", cache.len());
+        let newest = MAX_ENTRIES as u64 * 3 - 1;
+        assert_eq!(cache.get(key(newest)).map(|b| b.height), Some(newest as f32), "最新的条目不被淘汰");
+        assert_eq!(cache.get(key(0)).map(|b| b.height), None, "最久未使用的条目被淘汰");
+        // 淘汰后缓存继续可用：写入上百条也不会再次雪崩（条目数不再翻倍增长）。
+        for i in 0..100 {
+            cache.insert(key(100_000 + i), block_with_height(1.0));
+        }
+        assert!(cache.len() <= MAX_ENTRIES * 2);
     }
 }

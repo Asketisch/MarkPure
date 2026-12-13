@@ -11,7 +11,7 @@ use crate::items::{
     CaretAnchor, DisplayItem, FontRole, HitKind, HitRegion, LaidBlock, LaidDocument, LayoutRect,
     OutlineEntry, TextMeasurer,
 };
-use crate::layout_cache::{BlockFlags, LayoutCache, cache_key};
+use crate::layout_cache::{BlockFlags, LayoutCache, SHED_BLOCKS, cache_key};
 use crate::math::typeset_math;
 use crate::mermaid::layout_mermaid;
 use crate::table::layout_table;
@@ -42,7 +42,14 @@ pub struct TypesetOptions<'a> {
     /// 段内软换行是否各占一行（编辑视图；行尾画软换行记号）。`false` 时按
     /// CommonMark 折成空格（预览与导出）。
     pub line_soft_breaks: bool,
+    /// 本帧视口的纵向范围（文档坐标，像素）。长文档里离它较远的块只带高度、
+    /// 不带图元，省掉每帧对全部图元的深拷贝；需要整篇图元的调用方（导出、
+    /// 一次性排版）传 `0.0..f32::MAX`。
+    pub visible_y: Range<f32>,
 }
+
+/// 块离视口超过这个距离（像素）就不带图元：留足余量，快速滚动时不会先露出空白。
+const FAR_FROM_VIEWPORT: f32 = 1_500.0;
 
 pub fn layout_document(
     doc: &MarkdownDoc,
@@ -84,15 +91,18 @@ pub fn layout_document(
         })
         .collect();
 
-    if cache.is_crowded() {
-        cache.clear();
-    }
-
     let mut laid_blocks = Vec::with_capacity(doc.blocks.len());
     let mut tops = Vec::with_capacity(doc.blocks.len());
     let mut outline = Vec::with_capacity(pre_outline.len());
     let mut cur_y = 28.0f32;
     let mut fold_level: Option<u8> = None;
+    // 块数超过 SHED_BLOCKS 的长文档只给视口附近的块带图元；短文档整篇保留。
+    let shed_far = doc.blocks.len() > SHED_BLOCKS;
+    let near_viewport = |top: f32, height: f32| {
+        !shed_far
+            || (top + height >= opts.visible_y.start - FAR_FROM_VIEWPORT
+                && top <= opts.visible_y.end + FAR_FROM_VIEWPORT)
+    };
 
     for (bi, raw_block) in doc.blocks.iter().enumerate() {
         let range = doc.ranges.get(bi).cloned().unwrap_or(0..0);
@@ -138,9 +148,9 @@ pub fn layout_document(
             width_key,
             opts.theme_hash,
         );
-        let cached = if cacheable { cache.get(key) } else { None };
-        let was_cached = cached.is_some();
-        let mut laid = cached.unwrap_or_else(|| {
+        let cached_height = if cacheable { cache.height_of(key) } else { None };
+        let was_cached = cached_height.is_some();
+        let fresh = || {
             layout_top_block(
                 bi,
                 active_block,
@@ -157,14 +167,25 @@ pub fn layout_document(
                 &pre_outline,
                 measurer,
             )
-        });
+        };
+        let mut laid = match cached_height {
+            // 视口附近的块带图元；远端块只取不带图元的轻量副本。
+            Some(height) if near_viewport(cur_y, height) => cache.get(key),
+            Some(_) => cache.get_shed(key),
+            None => None,
+        }
+        .unwrap_or_else(fresh);
+        laid.relocate(bi, &range, start_line);
         if cacheable && !was_cached {
             cache.insert(key, laid.clone());
+        }
+        // 新排出来的块（或缓存里高度变了）落在视口外时同样不带图元。
+        if !near_viewport(cur_y, laid.height) {
+            laid.shed_items();
         }
 
         tops.push(cur_y);
         cur_y += laid.height;
-        laid.shed = false;
         laid_blocks.push(laid);
     }
 

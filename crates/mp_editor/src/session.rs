@@ -113,13 +113,21 @@ impl TabSession {
         self.ensure_parsed();
     }
 
-    /// 非破坏性撤销到父节点。
+    /// 一次用户输入开始时调用（按键、菜单命令、工具栏点击的入口处）：记下此刻的选区。
+    /// 这次输入登记快照时选区随节点存下，撤销回到这一步之前，光标回到动手前的位置
+    /// ——刚被格式化的那段文字重新选中，而不是上一次登记快照时的旧位置。
+    pub fn note_selection_before_edit(&mut self) {
+        self.undo_tree.note_selection_before_edit(self.selection.clone());
+    }
+
+    /// 非破坏性撤销到父节点。这一步动手前的选区还记着的话，光标回到那里。
     pub fn undo(&mut self) -> bool {
+        let before = self.undo_tree.current_selection_before();
         let Some((rope, sel)) = self.undo_tree.go_to_parent() else {
             return false;
         };
         self.document.restore_rope(rope);
-        self.selection = sel;
+        self.selection = before.filter(|s| s.within(self.document.len_chars())).unwrap_or(sel);
         self.cursor_history.clear();
         self.ensure_parsed();
         true
@@ -179,7 +187,16 @@ impl TabSession {
 
         let block = match self.parsed.blocks.get(bi) {
             Some(MdBlock::Paragraph(_) | MdBlock::Heading { .. }) => {
-                reveal_leaf_block(slice, Some(rel_caret), preedit.as_deref(), soft)
+                let mut block = reveal_leaf_block(slice, Some(rel_caret), preedit.as_deref(), soft);
+                // 揭示块是从块内切片单独解析出来的，锚点是块内相对偏移；换算回
+                // 整篇文档的绝对字节，光标绘制、点击定位与 ↑/↓ 才认得它。
+                // 回归：此前光标所在块的锚点全落在文首附近——按 ↓ 会跳回开头。
+                match &mut block {
+                    MdBlock::Paragraph(c) => c.source_base += range.start,
+                    MdBlock::Heading { content, .. } => content.source_base += range.start,
+                    _ => {}
+                }
+                block
             }
             Some(b @ (MdBlock::MathBlock { .. } | MdBlock::CodeBlock { is_mermaid: true, .. })) => {
                 b.clone()
@@ -351,10 +368,26 @@ impl EditorManager {
     }
 
     pub fn new_untitled(&mut self, soft_breaks: bool, ts_ms: u64) -> &mut TabSession {
+        if let Some(id) = self.pristine_untitled() {
+            self.active_tab_id = Some(id);
+            return self.tabs.last_mut().unwrap();
+        }
         let id = self.next_id();
         self.tabs.push(TabSession::new_untitled(id.clone(), soft_breaks, ts_ms));
         self.active_tab_id = Some(id);
         self.tabs.last_mut().unwrap()
+    }
+
+    /// 只剩一个「干净的空白未命名标签页」（刚启动、或刚关掉别的标签页）时返回它的
+    /// id：新建标签页、打开文件都就地占用它。回归：启动时的空白「未命名」在打开
+    /// 第一个文件之后还留在标签栏里；在它上面点「新建标签页」又多开一个空的。
+    fn pristine_untitled(&self) -> Option<TabId> {
+        match self.tabs.as_slice() {
+            [only] if only.document.path().is_none() && only.document.is_empty() && !only.document.is_dirty() => {
+                Some(only.id.clone())
+            }
+            _ => None,
+        }
     }
 
     pub fn open_file(&mut self, path: &Path, root_id: Option<String>, soft_breaks: bool, ts_ms: u64) -> Result<&TabSession, String> {
@@ -367,12 +400,19 @@ impl EditorManager {
             self.active_tab_id = Some(self.tabs[pos].id.clone());
             return Ok(&self.tabs[pos]);
         }
-        let id = self.next_id();
+        let (id, slot) = match self.pristine_untitled() {
+            Some(id) => (id, 0),
+            None => (self.next_id(), self.tabs.len()),
+        };
         let mut tab = TabSession::open_path(id.clone(), path, soft_breaks, ts_ms)?;
         tab.workspace_root_id = root_id;
-        self.tabs.push(tab);
+        if slot < self.tabs.len() {
+            self.tabs[slot] = tab;
+        } else {
+            self.tabs.push(tab);
+        }
         self.active_tab_id = Some(id);
-        Ok(self.tabs.last().unwrap())
+        Ok(&self.tabs[slot])
     }
 
     pub fn active_tab(&self) -> Option<&TabSession> {

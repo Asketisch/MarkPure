@@ -144,6 +144,56 @@ impl E2eApp {
         )
     }
 
+    /// 主选区选中的文字；没有选区时为空串。
+    pub fn selection_text(&mut self) -> String {
+        self.read(|win, _| {
+            win.manager
+                .active_tab()
+                .and_then(|t| t.selection.primary().map(|r| (t, r)))
+                .map(|(t, r)| t.document.rope().slice(r.from()..r.to()).to_string())
+                .unwrap_or_default()
+        })
+    }
+
+    /// 主选区必须恰好选中 `expected`；空串表示没有选区。
+    pub fn expect_selection(&mut self, expected: &str) -> &mut Self {
+        let expected = expected.to_string();
+        self.step(format!("expect_selection {expected:?}"), move |app| {
+            let actual = app.selection_text();
+            if actual != expected {
+                app.trace.fail(format!("selection = {expected:?}"), format!("selection = {actual:?}"));
+            }
+        })
+    }
+
+    /// 光标落在画布的可见范围里。按方向键或输入把光标带出视口时，视口必须跟着滚。
+    pub fn expect_caret_on_screen(&mut self) -> &mut Self {
+        self.step("expect caret on screen", |app| {
+            app.pump();
+            let on_screen = app.read(|win, _| match (win.last_caret_screen, win.last_canvas_bounds) {
+                (Some(c), Some(b)) => {
+                    let (top, bottom) = (markpure::wysiwyg_canvas::pf(b.origin.y), markpure::wysiwyg_canvas::pf(b.origin.y + b.size.height));
+                    c.y >= top - 1.0 && c.y + c.h <= bottom + 1.0
+                }
+                _ => false,
+            });
+            if !on_screen {
+                let brief = app.ui().brief();
+                app.trace.fail("caret inside the canvas viewport", brief);
+            }
+        })
+    }
+
+    /// 滚动位置（文档坐标，像素）落在 `[min, max]` 内。
+    pub fn expect_scroll_between(&mut self, min: f32, max: f32) -> &mut Self {
+        self.step(format!("expect scroll in [{min:.0}, {max:.0}]"), move |app| {
+            let y = app.scroll_y();
+            if y < min || y > max {
+                app.trace.fail(format!("scroll_y ∈ [{min:.0}, {max:.0}]"), format!("scroll_y = {y:.0}"));
+            }
+        })
+    }
+
     pub fn expect_dirty(&mut self, dirty: bool) -> &mut Self {
         self.expect_ui(format!("document dirty = {dirty}"), format!("dirty = {dirty}"), move |ui| {
             ui.dirty == dirty
@@ -157,6 +207,16 @@ impl E2eApp {
             format!("element {id:?} is visible"),
             format!("observed contains {id:?}"),
             move |ui| ui.observed.iter().any(|o| o == &id),
+        )
+    }
+
+    /// 元素这一帧没有画出来（浮层已关闭、工具栏已收起）。
+    pub fn expect_hidden(&mut self, id: &str) -> &mut Self {
+        let id = id.to_string();
+        self.expect_ui(
+            format!("element {id:?} is not shown"),
+            format!("observed lacks {id:?}"),
+            move |ui| ui.observed.iter().all(|o| o != &id),
         )
     }
 

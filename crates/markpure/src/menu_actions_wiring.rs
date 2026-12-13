@@ -27,6 +27,7 @@ pub fn wysiwyg_cut(win: &mut MarkPureWindow, cx: &mut Context<MarkPureWindow>) {
         let s = t.document.rope().slice(a..b).to_string();
         if !s.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(s));
+            t.note_selection_before_edit();
             t.document.replace(a, b, "");
             t.selection = Selection::single(a);
             t.commit_snapshot(now_ms());
@@ -40,7 +41,9 @@ pub fn wysiwyg_paste(win: &mut MarkPureWindow, cx: &mut Context<MarkPureWindow>)
         && let Some(s) = item.text()
         && let Some(t) = win.manager.active_tab_mut()
     {
-        mp_editor::insert_inline_text(t, &s, now_ms());
+        // 粘贴不做自动配对：单独粘一个 `(` 或 `*` 时不能变成一对。
+        t.note_selection_before_edit();
+        mp_editor::live_ops::insert_text_with_options(t, &s, false, now_ms());
         cx.notify();
     }
 }

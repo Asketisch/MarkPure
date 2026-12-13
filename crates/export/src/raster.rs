@@ -448,6 +448,7 @@ mod tests {
             labels: TypesetLabels::default(),
             gutter_width: 0.0,
             line_soft_breaks: false,
+            visible_y: 0.0..f32::MAX,
         };
         let laid = layout_document(&doc, &opts, &mut cache, &mut measurer);
         let mut seen_tail = false;

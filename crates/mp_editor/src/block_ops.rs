@@ -3,7 +3,7 @@
 use crate::session::TabSession;
 use assets::{ImagePasteMode, image_to_base64, save_pasted_image};
 use markdown::ast::{ImageAlign, parse_image_attrs};
-use markdown::{TableOpType, transform_table};
+use markdown::TableOpType;
 use mt_core::selection::Selection;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,10 +40,23 @@ pub fn insert_block_template(tab: &mut TabSession, tpl: BlockTemplate, ts_ms: u6
         BlockTemplate::FoldDetails => ("<details>\n<summary>Details</summary>\n\n\n\n</details>", 19),
     };
     let line = tab.document.char_to_line(head);
-    let need_nl = head > tab.document.line_to_char(line);
-    let full = if need_nl { format!("\n{snippet}") } else { snippet.to_string() };
+    let line_start = tab.document.line_to_char(line);
+    let need_nl = head > line_start;
+    // 光标后面同一行还有文字：块必须整块占满自己的行，后面的文字另起一行接在
+    // 块后面。回归：在段落中间 `/code`、`/table`，后面的文字粘到代码块的收尾
+    // 围栏、表格最后一行上（```后续文字、`|  |  |  |后续文字`），块被破坏。
+    let rest = tab.document.line_text(line).trim_end_matches(['\r', '\n']).chars().count().saturating_sub(head - line_start);
+    let split_after = rest > 0 && !snippet.ends_with('\n');
+    let mut full = String::new();
+    if need_nl {
+        full.push('\n');
+    }
+    full.push_str(snippet);
+    if split_after {
+        full.push('\n');
+    }
     tab.document.insert(head, &full);
-    let shift = if need_nl { 1 } else { 0 };
+    let shift = usize::from(need_nl);
     tab.selection = Selection::single(head + shift + cursor_offset);
     tab.commit_snapshot(ts_ms);
 }
@@ -95,22 +108,19 @@ pub fn move_active_block(tab: &mut TabSession, dir: MoveDir, ts_ms: u64) -> bool
     true
 }
 
-/// 在给定字节范围的表格上执行行/列/对齐操作。
+/// 在给定字节范围的表格上执行行/列/对齐操作。只改文本，不挪光标；表格工具栏
+/// 走 [`crate::table_cells::apply_table_tool`]。
 pub fn apply_table_op(
     tab: &mut TabSession,
     table_range: std::ops::Range<usize>,
     op: &TableOpType,
     ts_ms: u64,
 ) -> bool {
-    let c0 = tab.document.byte_to_char(table_range.start);
-    let c1 = tab.document.byte_to_char(table_range.end);
-    let slice = tab.document.rope().slice(c0..c1).to_string();
-    let Some(updated) = transform_table(&slice, op) else {
-        return false;
-    };
-    tab.document.replace(c0, c1, &updated);
-    tab.commit_snapshot(ts_ms);
-    true
+    let applied = crate::table_cells::table_op(tab, table_range, op).is_some();
+    if applied {
+        tab.commit_snapshot(ts_ms);
+    }
+    applied
 }
 
 /// 更新或删除 Markdown 图片语法属性（支持 `{width=.. align=..}`）。

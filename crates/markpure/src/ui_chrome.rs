@@ -17,6 +17,12 @@ pub fn svg_icon(name: &str, size_px: f32, color: Hsla) -> Icon {
         .text_color(color)
 }
 
+/// 把一个自身不能登记的控件（如 `Button`）包进带 id 的容器并登记给端到端驱动器；
+/// 点容器中心即命中它。生产构建里登记是空操作，容器不改变布局。
+pub fn observed(id: impl Into<SharedString>, child: impl IntoElement) -> impl IntoElement {
+    div().id(id.into()).test_support().child(child)
+}
+
 /// 工具栏/标题栏统一 28×28 扁平图标按钮（支持柔和强调淡底、激活态与原生 Tooltip）。
 pub fn icon_btn(
     id: impl Into<SharedString>,

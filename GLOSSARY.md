@@ -38,7 +38,13 @@
 | **图片摄取（Image ingest）** | `crates/assets/src/ingest.rs` | 数据 URL 剥离、base64 解码、magic-byte MIME 探测、安全命名；local/data-URI/remote 三 adapter，SSRF 分类可注入测试。 |
 | **持久化集合（PersistedStore）** | `crates/bookmark/src/store.rs` | 配置目录解析、原子写、损坏恢复、序列化、锁与 ID/时间戳；内存 adapter 供测试。 |
 | **行号归并（Gutter entries）** | `crates/mp_typeset/src/gutter.rs` | 排版块的锚点 → 每个视觉行一个源码行号：续行不编号、同行取最小行号、跨块单调递增。绘制在 desktop `wysiwyg_gutter.rs`，只负责画。 |
-| **排版缓存（Layout cache）** | `crates/mp_typeset/src/layout_cache.rs` | `(块哈希, 排版开关, 量化宽度, 主题哈希)` 四元组键、条目上限、超长文档离屏释放。新增排版开关必须进 `BlockFlags`。 |
+| **排版缓存（Layout cache）** | `crates/mp_typeset/src/layout_cache.rs` | `(块哈希, 排版开关, 量化宽度, 主题哈希)` 四元组键、LRU 摊还淘汰（翻倍越过上限才整批一次）、超长文档离屏释放。新增排版开关必须进 `BlockFlags`。 |
+| **块重定基（Block relocate）** | `crates/mp_typeset/src/items.rs`（`LaidBlock::relocate`） | 缓存按内容做键，命中条目带着**上一次排版**的源字节 / 起始行号 / 块序号；取出后统一换到这次的位置上（锚点、复选框 / 图片 / 脚注热区平移，折叠 / 表格热区换成新块序号）。调用方拿到的块永远对应当前文档。 |
+| **动手前选区（Selection before edit）** | `crates/mt_core/src/undo_tree`（`note_selection_before_edit`） | 一次用户输入开始时记下选区，随快照存进撤销节点；撤销回到那一步之前，光标回到动手前的位置（刚格式化的文字重新选中）。 |
+| **代码块编辑（Code editing）** | `crates/mp_editor/src/code_edit.rs` | 代码块里的回车与 Tab 不走 Markdown 续行：回车沿用缩进（开括号后再进一级），Tab 在光标处缩进；围栏行除外。 |
+| **插入链接 seam（insert_link）** | `crates/mp_editor/src/links.rs` | 链接 / 图片插入共用一处：选中文字即链接文字 / 替代文字，无选区时给占位并选中；空地址的链接落示例地址、图片不插入。弹窗是薄 adapter。 |
+| **文档编辑闸门（Edit gate）** | `crates/markpure/src/command_registry/mod.rs`（`document_edit_allowed`） | 文档编辑动作在文本框聚焦时让位给输入框（拒绝时继续传播）；源码区持焦点时选区先镜像到文档（`sync_selection_from_source`）。 |
+| **选区编辑统一入口（edit_selection）** | `crates/markpure/src/toolbar.rs` | 工具栏 / 选区浮动条 / 提示弹窗共用的三步：源码选区镜像 → 记动手前选区 → 改完写回源码区（单栏源码模式）。 |
 
 ## 已知历史 bug → 现在的测试
 
@@ -63,3 +69,10 @@
 - PNG 导出遇到中文行内代码 / 代码块时其后文字全被推到无穷远（cosmic-text 泛型等宽族对中文回退字形步进为 `inf`）→ `export/src/raster.rs` 具名等宽字体 + `cjk_in_monospace_text_keeps_coordinates_finite`、`cjk_markdown_exports_a_decodable_png`
 - 端到端场景 panic 却报「通过」（只看 `trace.failure`）→ `mp_e2e/src/support/evidence.rs::scenario_panic_is_a_failure`、`panic_payload_message_is_readable`
 - 任意字节「读得出来就写得回去」的属性断言对有损解码不成立（随机失败）→ `fs/tests/properties.rs::prop_encoding_roundtrip_stable` 改为「写回成功则格式不变；被拒绝则文件逐字节不变」+ `lossy_big5_decode_is_refused_without_touching_the_file`
+- 在上方编辑后下方块的位置全部过期（排版缓存按内容做键，命中条目带旧源字节 / 行号 / 块序号：行号少一行、点击与 ↑↓ 落旧字节、两段内容相同的标题共用折叠热区）→ `LaidBlock::relocate` + `mp_typeset/tests/cache_positions.rs` 3 个测试 + E2E `flows/cache_positions_follow_edits`
+- 块数超过缓存上限（8192）的文档掉进「排了又删、删了又排」的淘汰雪崩（1.1 万块空闲帧 258ms）→ LRU 淘汰改摊还（翻倍越过上限才整批一次）+ `layout_cache::tests::oversized_cache_evicts_coldest_entries_only`
+- 代码块里的回车续写 Markdown 列表 / 引用标记、不保留缩进 → `mp_editor/src/code_edit.rs`（`enter_inside_a_code_block_does_not_continue_a_list` 等 4 个单测）+ E2E `flows/code_block_typing`
+- 「插入链接」弹窗永远插 `[link](url)`、选中文字被整段替换；弹窗里回车无反应；「插入图片」打开的是链接弹窗 → `mp_editor/src/links.rs`（3 个单测）+ 提示类弹窗回车即确定（`modals_prompts.rs`）+ `ModalKind::ImagePrompt` + E2E `flows/link_and_image_prompt`
+- 格式化之后 ⌘Z 撤销的是上一次登记快照时的光标（刚格式化的词没有重新选中）→ `undo_tree.note_selection_before_edit` + `mp_editor::undo_returns_the_caret_to_where_the_edit_began` + E2E `chrome/source_pane_drives_formatting`
+- 源码模式里 ⌘Z / 工具栏撤销走源码编辑器自己的历史（里面没有工具栏那一步，按了没反应）；工具栏格式化后源码区停在旧文字 → 两侧共用文档撤销树 + `sync_source_editor_from_tab` 整份写回（连选区）+ 同一 E2E 场景
+- 提示类弹窗里的快捷键 / 焦点兜底、非活动检查器标签点不到 → `insp-tab-N-hit` 可定位外壳 + E2E `flows/undo_tree_panel`

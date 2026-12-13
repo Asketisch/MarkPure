@@ -34,6 +34,7 @@ pub enum ModalKind {
     Settings,
     Snippets,
     LinkPrompt,
+    ImagePrompt,
     UnsavedClose(String),
     ExternalConflict(String),
     DiagramZoom(String),

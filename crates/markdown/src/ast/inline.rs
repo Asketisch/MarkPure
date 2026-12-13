@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::table::CellAlign;
+use crate::parser::{TAG_RE, WIKILINK_RE};
 use pulldown_cmark::{Alignment, BlockQuoteKind, HeadingLevel, Options};
-use regex::Regex;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -289,10 +289,9 @@ impl InlineBuilder {
 
     fn post_process_extensions(&mut self) {
         let text = self.content.text.clone();
-        let wiki_re = Regex::new(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]").unwrap();
-        let tag_re = Regex::new(r"#(\p{Alphabetic}[\p{Alphabetic}\p{N}_/-]*)").unwrap();
-
-        for m in wiki_re.captures_iter(&text) {
+        // 正则必须是进程级预编译的：本函数对每个段落 / 标题 / 表格单元格各跑一次，
+        // 逐次编译（含 Unicode 字符类）曾让全文解析慢到每 KB 十几毫秒。
+        for m in WIKILINK_RE.captures_iter(&text) {
             if let (Some(full), Some(target)) = (m.get(0), m.get(1)) {
                 self.content.runs.push(InlineRun {
                     byte_range: full.start()..full.end(),
@@ -303,7 +302,7 @@ impl InlineBuilder {
                 });
             }
         }
-        for m in tag_re.captures_iter(&text) {
+        for m in TAG_RE.captures_iter(&text) {
             if let (Some(full), Some(name)) = (m.get(0), m.get(1)) {
                 let prev_ok = full.start() == 0
                     || text[..full.start()]

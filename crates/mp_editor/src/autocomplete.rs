@@ -56,6 +56,7 @@ pub fn search_quick_insert(query: &str) -> Vec<&'static QuickInsertItem> {
 }
 
 pub fn apply_quick_insert(tab: &mut TabSession, item_id: &str, trigger_start_char: Option<usize>, ts_ms: u64) -> bool {
+    let revision_before = tab.document.revision();
     if let Some(start) = trigger_start_char {
         let head = tab.selection.primary_position().unwrap_or(0);
         if start < head {
@@ -86,7 +87,33 @@ pub fn apply_quick_insert(tab: &mut TabSession, item_id: &str, trigger_start_cha
         "frontmatter" => insert_block_template(tab, BlockTemplate::Frontmatter, ts_ms),
         _ => return false,
     }
+    // 条目自己没有改动时（比如对普通段落执行「正文」），把删掉 `/查询` 这一步补记
+    // 到撤销树：否则文档已经变了，撤销树与解析缓存还停在旧文本上。
+    if tab.document.revision() != revision_before && tab.parsed.len_bytes != tab.document.len_bytes() {
+        tab.commit_snapshot(ts_ms);
+    }
     true
+}
+
+/// 把 `[start, 光标)` 里的触发字符与已输入的查询替换成 `[[target]]`，光标落到链接之后。
+///
+/// 输入 `[` 时自动配对会补一个 `]`（两个 `[` 就是两个），补全只替换到光标为止，
+/// 那些 `]` 就留在链接后面。回归：`[[` + `tar` + 回车得到 `[[target]]]`。紧跟着光标的
+/// 一串闭合 `]`（自动配对的，或用户自己敲的）一并吃掉——链接自带闭合括号。
+pub fn complete_wikilink(tab: &mut TabSession, start: usize, target: &str, ts_ms: u64) {
+    let head = tab
+        .selection
+        .primary_position()
+        .unwrap_or(start)
+        .clamp(start, tab.document.len_chars());
+    let mut end = head;
+    while tab.document.rope().get_char(end) == Some(']') {
+        end += 1;
+    }
+    let link = format!("[[{target}]]");
+    tab.document.replace(start, end, &link);
+    tab.selection = mt_core::selection::Selection::single(start + link.chars().count());
+    tab.commit_snapshot(ts_ms);
 }
 
 /// 从工作区文件路径集合生成 `[[` Wiki 链接候选（去重、按相关度排序）。

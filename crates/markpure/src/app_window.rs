@@ -1,5 +1,6 @@
 //! MarkPure 主窗口视图渲染：顶部主栏、胶囊标签栏、SVG 格式工具栏、可拖拽三栏工作区、状态栏、全局右键菜单与键盘/轮询循环。
 
+use crate::popup_state::popup_still_valid;
 use crate::command_registry::register_join_actions;
 use crate::commands_exec::{
     execute_app_command, open_path_in_manager, save_active_tab,
@@ -22,11 +23,10 @@ use gpui_kit::{
 };
 
 use mp_editor::{
-    AppCommand, ViewMode, apply_quick_insert, backspace, delete_forward, insert_inline_text,
+    AppCommand, ViewMode, apply_quick_insert, backspace, complete_wikilink, delete_forward, insert_inline_text,
     search_commands, search_quick_insert, smart_enter, smart_tab, wikilink_candidates,
 };
 use mp_vim::VimKey;
-use mt_core::selection::{Selection, SelectionRange};
 use std::path::Path;
 use std::time::Duration;
 
@@ -102,6 +102,12 @@ impl MarkPureWindow {
                 }, window, cx);
                 true
             }
+            // 提示类弹窗（插入链接 / 图片、新建、重命名）：回车即「确定」。回归：按回车
+            // 没有反应，只能去点按钮。
+            (modal, crate::picker::PickerKey::Activate) if crate::modals_prompts::is_prompt(&modal) => {
+                self.confirm_active_prompt(window, cx);
+                true
+            }
             _ => false,
         }
     }
@@ -127,7 +133,21 @@ impl MarkPureWindow {
         }
     }
 
+    /// 光标已经离开触发文字的补全弹层作废（方向键挪走、撤销、没有匹配项时回车
+    /// 换行……）。回归：弹层不收起，之后按回车把触发位置到光标之间的内容整段删掉
+    /// 换成模板。
+    fn close_stale_popup(&mut self) {
+        let stale = self
+            .popup_menu
+            .as_ref()
+            .is_some_and(|pop| self.manager.active_tab().is_some_and(|tab| !popup_still_valid(tab, pop)));
+        if stale {
+            self.popup_menu = None;
+        }
+    }
+
     fn handle_popup_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.close_stale_popup();
         let Some(pop) = self.popup_menu.clone() else { return false; };
         match pop {
             EditorPopup::QuickInsert { trigger_char, query } => {
@@ -181,10 +201,7 @@ impl MarkPureWindow {
                     "enter" | "return" if n > 0 => {
                         let stem = cands[self.popup_selected_idx.min(n - 1)].0.clone();
                         if let Some(tb) = self.manager.active_tab_mut() {
-                            let head = tb.selection.primary_position().unwrap_or(trigger_char);
-                            tb.document.replace(trigger_char, head, &format!("[[{stem}]]"));
-                            tb.selection = Selection::single(trigger_char + stem.chars().count() + 4);
-                            tb.commit_snapshot(now_ms());
+                            complete_wikilink(tb, trigger_char, &stem, now_ms());
                         }
                         self.popup_menu = None;
                         self.popup_selected_idx = 0;
@@ -222,10 +239,16 @@ impl MarkPureWindow {
         if !self.focus_handle.is_focused(window) {
             return;
         }
-        if self.view_mode() != ViewMode::Wysiwyg {
+        // 源码模式与预览不接受这里的按键（源码区有自己的编辑器，预览只读）；
+        // 分屏右半就是所见即所得，照常编辑。回归：此前分屏右半敲字没有反应。
+        if !matches!(self.view_mode(), ViewMode::Wysiwyg | ViewMode::Split) {
             return;
         }
 
+        // 记下动手前的选区：这一下按键如果改了文档，撤销时光标回到这里。
+        if let Some(tab) = self.manager.active_tab_mut() {
+            tab.note_selection_before_edit();
+        }
         if self.popup_menu.is_some() && self.handle_popup_key(key, cx) {
             return;
         }
@@ -265,13 +288,17 @@ impl MarkPureWindow {
                 }
             }
 
-        if mods.platform || mods.control {
+        // Cmd/Ctrl、Option/Alt 加方向键：行首行尾、文首文尾、按词移动。
+        if mods.platform || mods.control || mods.alt {
+            crate::caret_nav::jump_keys(self, key, *mods, cx);
             return;
         }
 
         let ts = now_ms();
         let tab_sz = self.config.editor.tab_size;
         let soft_tabs = self.config.editor.soft_tabs;
+        // 一级缩进的文本：代码块里回车沿用缩进时用。
+        let indent_unit = if soft_tabs { " ".repeat(tab_sz.max(2) as usize) } else { "\t".to_string() };
         match key {
             "backspace" => {
                 if let Some(tab) = self.manager.active_tab_mut() {
@@ -285,7 +312,7 @@ impl MarkPureWindow {
             }
             "enter" | "return" => {
                 if let Some(tab) = self.manager.active_tab_mut() {
-                    smart_enter(tab, ts);
+                    smart_enter(tab, &indent_unit, ts);
                 }
             }
             "tab" => {
@@ -303,7 +330,7 @@ impl MarkPureWindow {
                         crate::caret_nav::move_caret_visual(tab, dir, &self.laid_doc);
                     }
                 } else if let Some(tab) = self.manager.active_tab_mut() {
-                    move_caret_arrow(tab, key, mods.shift);
+                    crate::caret_nav::move_caret_source(tab, key, mods.shift);
                 }
             }
             _ => {
@@ -335,49 +362,10 @@ impl MarkPureWindow {
                 }
             }
         }
+        // 这一键挪了光标（回车换行、Home / End……）：弹层随之作废。
+        self.close_stale_popup();
         cx.notify();
     }
-}
-
-fn move_caret_arrow(tab: &mut mp_editor::TabSession, dir: &str, extend_selection: bool) {
-    let cur = tab.selection.primary().cloned().unwrap_or_else(|| SelectionRange::cursor(0));
-    let head = cur.head;
-    let len = tab.document.len_chars();
-    let line = tab.document.char_to_line(head);
-    let line_start = tab.document.line_to_char(line);
-    let next = match dir {
-        "left" => head.saturating_sub(1),
-        "right" => (head + 1).min(len),
-        "home" => line_start,
-        "end" => {
-            let ltxt = tab.document.line_text(line);
-            let trimmed = ltxt.trim_end_matches(['\r', '\n']);
-            (line_start + trimmed.chars().count()).min(len)
-        }
-        "up" => {
-            if line == 0 { 0 } else {
-                let col = head.saturating_sub(line_start);
-                let prev_len = tab.document.line_text(line - 1).trim_end_matches(['\r', '\n']).chars().count();
-                tab.document.line_to_char(line - 1) + col.min(prev_len)
-            }
-        }
-        "down" => {
-            if line + 1 >= tab.document.len_lines() { len } else {
-                let col = head.saturating_sub(line_start);
-                let next_len = tab.document.line_text(line + 1).trim_end_matches(['\r', '\n']).chars().count();
-                tab.document.line_to_char(line + 1) + col.min(next_len)
-            }
-        }
-        _ => head,
-    };
-    tab.selection = if extend_selection {
-        Selection {
-            ranges: vec![SelectionRange::new(cur.anchor, next)],
-            primary_index: 0,
-        }
-    } else {
-        Selection::single(next)
-    };
 }
 
 fn gpui_key_to_vim(ev: &KeyDownEvent) -> Option<VimKey> {
@@ -400,6 +388,19 @@ fn gpui_key_to_vim(ev: &KeyDownEvent) -> Option<VimKey> {
 
 impl Render for MarkPureWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        // 焦点兜底：窗口里没有任何元素持有焦点时（刚启动、或持有焦点的浮层刚被关
+        // 掉），把焦点交给编辑区。没有焦点时按键分发不经过应用根节点，⌘F、⌘⇧P 这类
+        // 全局快捷键全都没反应，直到用户先点一下编辑区。焦点停在一个这一帧不再绘制
+        // 的输入框上（关掉的命令面板、离开的源码区）同样算没有焦点。
+        let modal_input_focused = self.modal_query_input.read(cx).focus_handle(cx).is_focused(window);
+        let source_pane_gone = !matches!(self.view_mode(), ViewMode::Source | ViewMode::Split)
+            && self.source_editor.read(cx).focus_handle(cx).is_focused(window);
+        if window.focused(cx).is_none()
+            || (self.active_modal.is_none() && modal_input_focused)
+            || source_pane_gone
+        {
+            self.focus_handle.focus(window, cx);
+        }
         let t = self.cached_resolved_theme.clone();
         let wysiwyg_ctx = self.view_mode() == ViewMode::Wysiwyg && self.focus_handle.is_focused(window);
         // Vim 模式向键位上下文暴露 `vim_mode=true`：与 Vim 冲突的加速器
@@ -411,7 +412,6 @@ impl Render for MarkPureWindow {
         } else {
             "MarkPure"
         };
-
         let mut root = register_join_actions(
             div()
                 .id("markpure-root")

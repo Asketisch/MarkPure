@@ -14,10 +14,10 @@ use gpui_kit::{
 use mt_core::config::AppConfig;
 use mt_core::markdown_lint::LintReport;
 use mp_editor::{
-    AppCommand, BlockTemplate, LinePrefixKind, MoveDir, clear_multi_cursor, copy_as_html,
-    copy_as_markdown, copy_as_plain, demo_column_expand_down, insert_block_template,
-    move_active_block, select_all_matches, select_next_match, select_same_word, toggle_heading,
-    toggle_inline_wrap, toggle_line_prefix, undo_last_cursor,
+    AppCommand, BlockTemplate, MoveDir, ViewMode, clear_multi_cursor, copy_as_html, copy_as_markdown,
+    copy_as_plain, demo_column_expand_down, insert_block_template, move_active_block,
+    select_all_matches, select_next_match, select_same_word, toggle_inline_wrap,
+    undo_last_cursor,
 };
 use rfd::FileDialog;
 use std::path::Path;
@@ -91,11 +91,23 @@ pub fn execute_app_command(
     window: &mut Window,
     cx: &mut Context<MarkPureWindow>,
 ) {
+    // 源码区持有焦点时，文档的光标先跟上源码里的光标：命令作用在用户看得见的位置。
+    win.sync_selection_from_source(window, cx);
+    // 记下动手前的选区：命令如果改了文档，撤销时光标回到这里（格式化之后 ⌘Z，
+    // 刚格式化的那段文字重新选中）。
+    if let Some(tab) = win.manager.active_tab_mut() {
+        tab.note_selection_before_edit();
+    }
     let mut state = CommandState::from(&*win);
     let effects = interpret(cmd, &mut state);
     apply_state(win, &state, cmd);
     for effect in effects {
         apply_effect(win, effect, cmd, window, cx);
+    }
+    // 撤销、移动块等命令会挪动光标：下一帧排版后把光标带回视口。
+    win.caret_seen = None;
+    if win.find_open {
+        win.refresh_find_matches(cx);
     }
     cx.notify();
 }
@@ -114,9 +126,7 @@ fn apply_effect(
         Effect::SaveSession => win.save_session_tabs(),
         Effect::SyncSourceEditor => win.sync_source_editor_from_tab(window, cx),
         Effect::Focus(field) => match field {
-            FocusField::Find => {
-                win.find_input.update(cx, |s, cx| s.focus(window, cx));
-            }
+            FocusField::Find => crate::editor_pane::focus_find_bar(win, window, cx),
             FocusField::WorkspaceSearch => {
                 win.ws_search_input.update(cx, |s, cx| s.focus(window, cx));
             }
@@ -243,8 +253,17 @@ fn apply_tab_edit(
                 win.status_message = Some(win.tr(key, fallback).to_string());
             }
         }
+        // 焦点跟着视图走：进源码模式直接落在源码区（切过去就能改）；离开时源码区不再
+        // 绘制，它握着的焦点没人接，按键分发不到任何地方——交还编辑区。
         TabEdit::SetViewMode(mode) => {
             if let Some(t) = win.manager.active_tab_mut() { t.view_mode = mode; }
+            use gpui_kit::Focusable as _;
+            let source_focused = win.source_editor.read(cx).focus_handle(cx).is_focused(window);
+            match mode {
+                ViewMode::Source => win.source_editor.update(cx, |s, cx| s.focus(window, cx)),
+                ViewMode::Wysiwyg | ViewMode::Preview if source_focused => win.focus_handle.focus(window, cx),
+                _ => {}
+            }
         }
         TabEdit::InsertMermaid => { if let Some(t) = win.manager.active_tab_mut() { insert_block_template(t, BlockTemplate::Mermaid, ts); } }
         TabEdit::InsertFrontmatter => { if let Some(t) = win.manager.active_tab_mut() { insert_block_template(t, BlockTemplate::Frontmatter, ts); } }
@@ -270,6 +289,7 @@ pub fn open_modal_with_focus(
         ModalKind::CommandPalette
             | ModalKind::QuickSwitcher
             | ModalKind::LinkPrompt
+            | ModalKind::ImagePrompt
             | ModalKind::NewFilePrompt
             | ModalKind::NewFolderPrompt(_)
             | ModalKind::RenameFilePrompt(_)
@@ -277,7 +297,9 @@ pub fn open_modal_with_focus(
     let ph = match modal {
         ModalKind::QuickSwitcher => win.tr("palette.switcher_placeholder", "Type a file name...").to_string(),
         ModalKind::CommandPalette => win.tr("palette.placeholder", "Type a command...").to_string(),
-        ModalKind::LinkPrompt => win.tr("dialog.link_url_placeholder", "https://...").to_string(),
+        ModalKind::LinkPrompt | ModalKind::ImagePrompt => {
+            win.tr("dialog.link_url_placeholder", "https://...").to_string()
+        }
         _ => win.tr("palette.placeholder", "Type...").to_string(),
     };
     win.modal_query_input.update(cx, |s, cx| {
@@ -460,20 +482,4 @@ pub fn tear_off_tab_into_new_window(win: &mut MarkPureWindow, tab_id: String, cx
         .detach_and_log_err(cx);
         cx.notify();
     }
-}
-
-pub fn format_heading_from_toolbar(win: &mut MarkPureWindow, lvl: u8) {
-    if let Some(t) = win.manager.active_tab_mut() { toggle_heading(t, lvl, now_ms()); }
-}
-
-pub fn apply_inline_from_toolbar(win: &mut MarkPureWindow, marker: &str) {
-    if let Some(t) = win.manager.active_tab_mut() { toggle_inline_wrap(t, marker, now_ms()); }
-}
-
-pub fn toggle_list_from_toolbar(win: &mut MarkPureWindow, kind: LinePrefixKind) {
-    if let Some(t) = win.manager.active_tab_mut() { toggle_line_prefix(t, kind, now_ms()); }
-}
-
-pub fn insert_block_from_toolbar(win: &mut MarkPureWindow, tpl: BlockTemplate) {
-    if let Some(t) = win.manager.active_tab_mut() { insert_block_template(t, tpl, now_ms()); }
 }

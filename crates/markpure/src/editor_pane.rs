@@ -5,7 +5,7 @@ use crate::i18n_helpers::default_ui_font;
 use crate::ime_and_popups::attach_floating_overlays;
 use crate::state::{DividerKind, EditorPopup, MarkPureWindow, now_ms};
 use crate::theme_bridge::rgba_to_hsla;
-use crate::ui_chrome::{mini_icon_btn, v_resize_handle};
+use crate::ui_chrome::{mini_icon_btn, observed, v_resize_handle};
 use crate::wysiwyg_canvas::{paint_wysiwyg_document, pf, screen_pt_to_doc};
 use crate::wysiwyg_gutter::GutterFont;
 use crate::wysiwyg_hits::handle_hit_action;
@@ -61,8 +61,12 @@ pub fn render_editor_pane(
                 h_flex()
                     .flex_1()
                     .h_full()
+                    // 左半源码区同样以 `source-editor` 为作用域：端到端驱动器与源码
+                    // 模式用同一个 id 定位它的输入框。
                     .child(
                     div()
+                        .id("source-editor")
+                        .test_support()
                         .flex_grow(ratio)
                         .flex_basis(px(0.0))
                         .h_full()
@@ -104,6 +108,7 @@ fn render_find_bar(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) -> im
     let total = win.find_matches.len();
     let cur = if total == 0 { 0 } else { (win.find_index % total) + 1 };
     h_flex()
+        .id("find-bar").test_support()
         .gap_2()
         .px_3()
         .py_1p5()
@@ -111,37 +116,72 @@ fn render_find_bar(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) -> im
         .bg(rgba_to_hsla(t.bg_secondary))
         .border_b_1()
         .border_color(rgba_to_hsla(t.border))
-        .child(div().w(px(196.0)).child(Input::new(&win.find_input)))
-        .child(div().w(px(176.0)).child(Input::new(&win.replace_input)))
+        // 两个输入框各包一层带 id 的容器：点进去聚焦、在其中打字都按它定位。
+        .child(div().id("find-field").test_support().w(px(196.0)).child(Input::new(&win.find_input)))
+        .child(div().id("replace-field").test_support().w(px(176.0)).child(Input::new(&win.replace_input)))
         .child(div().text_xs().text_color(rgba_to_hsla(t.text_secondary)).child(format!("{cur}/{total}")))
-        .child(Button::new("find-prev").secondary().compact().label(win.tr("search.previous", "Prev").to_string()).on_click(cx.listener(|this, _, _w, cx| {
+        .child(observed("find-prev-hit", Button::new("find-prev").secondary().compact().label(win.tr("search.previous", "Prev").to_string()).on_click(cx.listener(|this, _, _w, cx| {
             jump_find_match(this, -1);
             cx.notify();
-        })))
-        .child(Button::new("find-next").secondary().compact().label(win.tr("search.next", "Next").to_string()).on_click(cx.listener(|this, _, _w, cx| {
+        }))))
+        .child(observed("find-next-hit", Button::new("find-next").secondary().compact().label(win.tr("search.next", "Next").to_string()).on_click(cx.listener(|this, _, _w, cx| {
             jump_find_match(this, 1);
             cx.notify();
-        })))
-        .child(Button::new("find-repl").secondary().compact().label(win.tr("search.replace_all", "Replace All").to_string()).on_click(cx.listener(|this, _, w, cx| {
+        }))))
+        .child(observed("find-repl-hit", Button::new("find-repl").secondary().compact().label(win.tr("search.replace_all", "Replace All").to_string()).on_click(cx.listener(|this, _, w, cx| {
             let q = this.find_input.read(cx).value().to_string();
             let r = this.replace_input.read(cx).value().to_string();
             if !q.is_empty() {
+                // 按点击时的文档现算匹配，再逐个区间替换：查找栏开着时文档可能
+                // 已经改过，沿用旧区间会替换错位置；而且查找不区分大小写，直接
+                // 做字面量替换会漏掉大小写不同的匹配。
+                this.refresh_find_matches(cx);
+                let edits: Vec<_> = this
+                    .find_matches
+                    .iter()
+                    .map(|&(from, to)| mt_core::TextEdit::new(from, to, r.clone()))
+                    .collect();
+                let mut caret = 0;
                 if let Some(tab) = this.manager.active_tab_mut() {
-                    let cur_txt = tab.document.text_normalized();
-                    tab.document.set_content(&cur_txt.replace(&q, &r));
+                    tab.note_selection_before_edit();
+                    tab.document.apply_edits(&edits);
+                    // 选区原本盖在一个匹配上：替换后它只盖住新文字的前半截，接着打字
+                    // 会吃掉半个词。收成光标，留在那一处。
+                    caret = tab.selection.primary().map(|r| r.from()).unwrap_or(0).min(tab.document.len_chars());
+                    tab.selection = Selection::single(caret);
                     tab.commit_snapshot(now_ms());
                 }
+                let _ = caret;
                 this.sync_source_editor_from_tab(w, cx);
                 this.refresh_find_matches(cx);
             }
-        })))
+        }))))
         .child(mini_icon_btn("find-close", "x", win.tr("search.close_tooltip", "Close"), false, t, cx.listener(|this, _, _w, cx| {
             this.find_open = false;
             cx.notify();
         })))
 }
 
-fn jump_find_match(win: &mut MarkPureWindow, delta: isize) {
+/// ⌘F：打开 / 聚焦查找栏。编辑区里选中的文字（单行、不太长）作为初始查询并全选，
+/// 接着打字就是新的查询；当前匹配立刻被选中、滚进视口。
+pub fn focus_find_bar(win: &mut MarkPureWindow, window: &mut Window, cx: &mut Context<MarkPureWindow>) {
+    let picked = win.manager.active_tab().and_then(|t| {
+        let range = t.selection.primary().filter(|r| !r.is_empty())?;
+        let text: String = t.document.rope().slice(range.from()..range.to()).to_string();
+        (text.chars().count() <= 200 && !text.contains(['\n', '\r'])).then_some(text)
+    });
+    win.find_input.update(cx, |s, cx| {
+        if let Some(query) = picked {
+            s.set_value(query, window, cx);
+            s.select_all(window, cx);
+        }
+        s.focus(window, cx);
+    });
+    win.refresh_find_and_select(cx);
+}
+
+/// 跳到第 `delta` 个匹配（循环），把光标选区放上去并滚进视口。
+pub fn jump_find_match(win: &mut MarkPureWindow, delta: isize) {
     if win.find_matches.is_empty() {
         return;
     }
@@ -198,8 +238,9 @@ fn render_wysiwyg_stage(
 
     let stage_canvas = canvas(
         move |bounds, window, cx| {
-            entity_canvas.update(cx, |this, _| {
+            entity_canvas.update(cx, |this, cx| {
                 this.last_canvas_bounds = Some(bounds);
+                this.sync_split_source(window, cx);
                 this.relayout_active_tab(pf(bounds.size.width), window);
             });
         },
@@ -260,10 +301,11 @@ fn render_wysiwyg_stage(
             this.focus_handle.focus(w, cx);
             this.popup_menu = None;
             this.active_image_hit = None;
-            this.active_table_hit = None;
             let Some(bounds) = this.last_canvas_bounds else { return; };
             let px_pt = (pf(ev.position.x), pf(ev.position.y));
             for hit in &this.last_paint_hits.clone() {
+                // 点单元格不算「已消费」：光标照常落进这一格（回归：此前点单元格
+                // 只选中表格，鼠标没法把光标放进单元格）。
                 if hit.screen_rect.contains(px_pt.0, px_pt.1)
                     && handle_hit_action(this, hit.kind.clone(), w, cx)
                 {

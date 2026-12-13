@@ -33,7 +33,7 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 - **定位元素**：控件要先 `.test_support()` 登记，驱动器才能按 id 观测 / 点击；同名 id（侧栏、检查器、源码编辑器的输入框都叫 `input-state`）用 `window.within("作用域")` 限定，无作用域查询遇到重名直接 panic。
 - **`accel(id)` 只对有快捷键的命令有效**：读的是用户当前键位。`format.bold` 按设计不绑键（⌘B 归侧栏开关），要走工具栏按钮 `ft-b-hit`。
 
-场景目录（`crates/mp_e2e/src/scenarios/`）按功能组拆分，当前 33 个：
+场景目录（`crates/mp_e2e/src/scenarios/`）按功能组拆分，当前 64 个：
 
 | 组 | 覆盖 |
 |---|---|
@@ -44,7 +44,19 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 | `workspace` | 文件树、全局搜索替换、标签/反链/大纲 |
 | `export` | HTML/PDF/Word/PNG 产物校验 |
 | `settings` | 主题、语言、损坏配置恢复、改键后 accel 用新键 |
+| `views` | 模式切换、预览只读、分屏同步、禅 / 专注 / 打字机、滚动跟随、大纲点击 |
+| `mouse` | 点击定位、拖选、双击选词、Shift 扩展、修饰方向键 |
+| `blocks` | 复选框与折叠、表格编辑、`/` 快速插入、双链补全、输入法组字、右键菜单与工具栏 |
+| `chrome` | 查找栏、命令面板、快速切换、标签页管理、工作区搜索面板、设置弹窗、文本框快捷键归属、源码模式选区与撤销 |
+| `flows` | 插入链接 / 图片、代码块内回车与 Tab、引用与标题回车、缓存位置跟随编辑、撤销历史面板 |
 | `probe` | 当前正在诊断的问题的最小复现（问题关闭后就地精简） |
+
+场景契约补充（沿用上文总则）：
+
+- **欢迎页**：启动时有一个内容非空的「Untitled」标签页。流程场景先用 `FileCloseTab` 把它关掉再从空标签栏开始（`close_welcome`）。
+- **失败看报告**：`trace.fail` 只记录不中断，失败步骤号与期望 / 实际差异在 `target/e2e/<场景id>/report.md`；子进程 stdout 不落盘，调试打印用 `eprintln!`。
+- **`app.read` 没有 `cx`**：读实体状态用 `app.with_raw(|window, cx| entity.read(cx))`（先克隆 `Entity`）。
+- **点击走真实命中测试**：会点到覆盖在上面的元素——遮挡缺陷就是靠它暴露的；源码区输入用 `type_in_source`，任意已登记输入框用 `type_into_focused`。
 
 ## 属性测试
 

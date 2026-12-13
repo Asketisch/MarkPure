@@ -4,6 +4,7 @@ pub mod edits;
 
 use ropey::Rope;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::path::PathBuf;
 
 pub use edits::{EditDelta, TextEdit};
@@ -94,6 +95,9 @@ pub struct Document {
     revision: u64,
     /// 最近几次版本对应的未变前缀字符数，供增量排版定位最小脏区。
     change_log: Vec<(u64, usize)>,
+    /// 词数缓存 `(计算时的修订号, 词数)`：状态栏每帧都读，按修订号记忆后
+    /// 每次编辑只数一遍。
+    word_count_cache: Cell<Option<(u64, usize)>>,
 }
 
 const MAX_CHANGE_LOG: usize = 64;
@@ -109,6 +113,7 @@ impl Document {
             encoding: Encoding::Utf8,
             revision: 0,
             change_log: Vec::new(),
+            word_count_cache: Cell::new(None),
         }
     }
 
@@ -138,6 +143,7 @@ impl Document {
             encoding,
             revision: 0,
             change_log: Vec::new(),
+            word_count_cache: Cell::new(None),
         }
     }
 
@@ -152,6 +158,7 @@ impl Document {
     /// 记录一次在 `prefix_chars` 之后发生的修改。
     pub(crate) fn record_change(&mut self, prefix_chars: usize) {
         self.revision = self.revision.saturating_add(1);
+        self.word_count_cache = Cell::new(None);
         self.dirty = true;
         if self.change_log.len() >= MAX_CHANGE_LOG {
             self.change_log.remove(0);

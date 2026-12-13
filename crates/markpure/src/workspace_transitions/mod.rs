@@ -75,8 +75,17 @@ pub fn apply(
             }
             WorkspaceEffect::SetStatus(status) => win.status_message = Some(status),
             WorkspaceEffect::ReloadTab(id) => {
+                let active = win.manager.active_tab_id.as_deref() == Some(id.as_str());
                 if let Some(tab) = win.manager.tabs.iter_mut().find(|t| t.id == id) {
                     let _ = tab.reload_from_disk(now_ms());
+                }
+                // 重载的是活动标签页：源码区、拼写检查与视口一并跟上。
+                if active {
+                    win.caret_seen = None;
+                    win.refresh_spellcheck();
+                    if let Some(w) = window.as_deref_mut() {
+                        win.sync_source_editor_from_tab(w, cx);
+                    }
                 }
             }
             WorkspaceEffect::MarkConflict(id) => {

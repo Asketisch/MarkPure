@@ -101,6 +101,36 @@ fn label_collapse_and_gc_lru() {
     assert!(tree.node(&b3).is_none());
 }
 
+/// 节点记住「这一步动手之前」的选区：撤销回到那一步之前，光标落在动手前的位置，
+/// 而不是父节点（上一次登记快照时）的旧位置。记录只随下一次 `append` 走。
+#[test]
+fn node_keeps_the_selection_from_before_its_edit() {
+    use crate::selection::SelectionRange;
+    let mut tree = UndoTree::init(rope("a b"), Selection::single(3), 0, MAX_NODES_DEFAULT);
+    // 没记录过：按 `None` 存，撤销时沿用父节点的选区。
+    let b1 = tree.append(rope("a **b**"), Selection::single(7), 1000);
+    assert_eq!(tree.node(&b1).unwrap().selection_before, None);
+
+    let picked = Selection { ranges: vec![SelectionRange::new(2, 4)], primary_index: 0 };
+    tree.note_selection_before_edit(picked.clone());
+    let b2 = tree.append(rope("a **b**!"), Selection::single(8), 5000);
+    assert_eq!(tree.current_selection_before(), Some(picked.clone()), "撤销 b2 回到选中的 `b`");
+    // 记录已被取走，不会留给再下一步。
+    let b3 = tree.append(rope("a **b**!?"), Selection::single(9), 9000);
+    assert_eq!(tree.node(&b3).unwrap().selection_before, None);
+
+    // 退回 b2 再编辑：节流窗口内覆盖的是重做的那个分支 b3，它现在代表另一笔编辑。
+    tree.switch_to(&b2);
+    let at_b3 = tree.node(&b3).unwrap().timestamp_ms;
+    let over = tree.append(rope("a **b**?"), Selection::single(8), at_b3 + 10);
+    assert_eq!(over, b3);
+    assert_eq!(tree.node(&b3).unwrap().selection_before, None, "这次没记录，沿用原来的");
+    tree.note_selection_before_edit(Selection::single(0));
+    tree.switch_to(&b2);
+    tree.append(rope("a **b**..."), Selection::single(9), at_b3 + 20);
+    assert_eq!(tree.node(&b3).unwrap().selection_before, Some(Selection::single(0)), "记录了就换成新的");
+}
+
 #[test]
 fn preview_and_traversal_helpers() {
     let long = "x".repeat(60);

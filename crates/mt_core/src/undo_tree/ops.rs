@@ -26,8 +26,20 @@ impl UndoTree {
         }
     }
 
+    /// 一次用户输入开始时记下当前选区：下一次 `append` 把它存进节点，撤销回到那一步
+    /// 之前时光标回到动手前的位置。
+    pub fn note_selection_before_edit(&mut self, selection: Selection) {
+        self.pending_before = Some(selection);
+    }
+
+    /// 当前节点这一步编辑动手之前的选区（没记录过为 `None`）。
+    pub fn current_selection_before(&self) -> Option<Selection> {
+        self.nodes.get(&self.current_id).and_then(|n| n.selection_before.clone())
+    }
+
     /// 追加一次编辑快照；遵循 1000ms 节流窗口（仅当 `current` 已有子节点时原地更新最新子节点）。
     pub fn append(&mut self, snapshot: Rope, selection: Selection, timestamp_ms: u64) -> String {
+        let before = self.pending_before.take();
         if self.nodes.is_empty() {
             *self = Self::init(snapshot, selection, timestamp_ms, self.max_nodes);
             return self.current_id.clone();
@@ -45,6 +57,11 @@ impl UndoTree {
         {
             child.snapshot = snapshot;
             child.selection = selection;
+            // 这个节点现在代表另一笔编辑（父节点仍是当前节点）：动手前的选区跟着换。
+            // 这次没记录就留着原来的——它同样落在父节点的文档里。
+            if before.is_some() {
+                child.selection_before = before;
+            }
             child.preview = preview;
             child.timestamp_ms = timestamp_ms;
             self.current_id = child_id.clone();
@@ -61,6 +78,7 @@ impl UndoTree {
             child_ids: Vec::new(),
             snapshot,
             selection,
+            selection_before: before,
             custom_label: None,
             preview,
             timestamp_ms,

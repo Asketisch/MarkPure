@@ -1,12 +1,16 @@
 //! 居中模态窗口集合：命令面板（含键盘选择与分类）、快速切换器、两栏设置、代码片段、真实矢量 Mermaid 缩放预览及文件对话框。
+//! 关闭标签页 / 外部文件冲突的确认对话框在 `modals_dialogs`。
 
-use crate::commands_exec::{execute_app_command, open_path_in_manager, save_active_tab};
+use crate::commands_exec::{execute_app_command, open_path_in_manager};
 use crate::i18n_helpers::default_ui_font;
+use crate::modals_dialogs::{render_conflict_dialog, render_unsaved_dialog};
+use crate::modals_prompts::{
+    render_new_file_prompt, render_new_folder_prompt, render_rename_prompt, render_url_prompt,
+};
 use crate::settings_modal::render_settings_modal;
 use crate::state::{MarkPureWindow, ModalKind, now_ms};
 use crate::theme_bridge::{mix_rgba, rgba_to_hsla};
 use crate::ui_chrome::{kbd_chip, mini_icon_btn, svg_icon};
-use crate::workspace_transitions::{WorkspaceIntent, apply as apply_workspace_intent};
 use crate::{wysiwyg_canvas::{paint_display_items_standalone, pf}, wysiwyg_measurer::GpuiMeasurer};
 use gpui_kit::{
     ClipboardItem, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
@@ -36,7 +40,8 @@ pub fn render_active_modal(
         ModalKind::QuickSwitcher => render_quick_switcher(win, cx).into_any_element(),
         ModalKind::Settings => render_settings_modal(win, cx).into_any_element(),
         ModalKind::Snippets => render_snippets_modal(win, cx).into_any_element(),
-        ModalKind::LinkPrompt => render_link_prompt(win, cx).into_any_element(),
+        ModalKind::LinkPrompt => render_url_prompt(win, false, cx).into_any_element(),
+        ModalKind::ImagePrompt => render_url_prompt(win, true, cx).into_any_element(),
         ModalKind::NewFilePrompt => render_new_file_prompt(win, cx).into_any_element(),
         ModalKind::NewFolderPrompt(parent) => render_new_folder_prompt(win, parent, cx).into_any_element(),
         ModalKind::RenameFilePrompt(old_path) => render_rename_prompt(win, old_path, cx).into_any_element(),
@@ -56,7 +61,9 @@ pub fn render_active_modal(
         .border_color(rgba_to_hsla(t.border))
         .bg(rgba_to_hsla(t.bg))
         .overflow_hidden()
-        .on_click(|_, _w, _cx| {});
+        .on_click(|_, _w, _cx| {})
+        // 弹窗里的点击不落到背景层（否则点里面也会关闭）和下面的编辑画布。
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
     card = if is_settings { card.child(body) } else { card.p_4().overflow_y_scroll().child(body) };
 
     let backdrop = div()
@@ -66,7 +73,9 @@ pub fn render_active_modal(
         .flex()
         .justify_center()
         .bg(rgba_to_hsla(RgbaColor::new(0, 0, 0, 140)))
-        .on_click(cx.listener(|this, _, _w, cx| { this.active_modal = None; cx.notify(); }));
+        .on_click(cx.listener(|this, _, _w, cx| { this.active_modal = None; cx.notify(); }))
+        // 点背景关闭弹窗，但不落到下面的编辑画布。
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
     if is_palette { backdrop.items_start().pt(px(84.0)).child(card) } else { backdrop.items_center().child(card) }
 }
 
@@ -97,6 +106,7 @@ fn render_command_palette(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("cp-{i}")))
+                    .test_support()
                     .justify_between()
                     .items_center()
                     .px_2p5()
@@ -163,6 +173,7 @@ fn render_quick_switcher(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
             list = list.child(
                 h_flex()
                     .id(SharedString::from(format!("qs-{i}")))
+                    .test_support()
                     .justify_between()
                     .items_center()
                     .px_2p5()
@@ -234,196 +245,6 @@ fn render_snippets_modal(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>)
         .gap_2()
         .child(div().text_sm().child(win.tr("cmd.insert.snippet", "Insert Snippet").to_string()))
         .child(list)
-}
-
-fn render_link_prompt(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
-    v_flex()
-        .gap_3()
-        .child(div().text_sm().child(win.tr("dialog.insert_link", "Insert Markdown Link").to_string()))
-        .child(Input::new(&win.modal_query_input))
-        .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(Button::new("lp-cancel").secondary().label(win.tr("action.cancel", "Cancel").to_string()).on_click(cx.listener(|this, _, _w, cx| {
-                    this.active_modal = None;
-                    cx.notify();
-                })))
-                .child(Button::new("lp-ok").primary().label(win.tr("dialog.insert", "Insert").to_string()).on_click(cx.listener(|this, _, _w, cx| {
-                    let url = this.modal_query_input.read(cx).value().to_string();
-                    this.active_modal = None;
-                    if let Some(tab) = this.manager.active_tab_mut() {
-                        let md = format!("[link]({})", if url.is_empty() { "https://example.com" } else { url.as_str() });
-                        insert_inline_text(tab, &md, now_ms());
-                    }
-                    cx.notify();
-                }))),
-        )
-}
-
-fn render_new_file_prompt(win: &MarkPureWindow, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
-    v_flex()
-        .gap_3()
-        .child(div().text_sm().child(win.tr("dialog.new_file_workspace", "New File in Workspace").to_string()))
-        .child(Input::new(&win.modal_query_input))
-        .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(Button::new("nf-cancel").secondary().label(win.tr("action.cancel", "Cancel").to_string()).on_click(cx.listener(|this, _, _, cx| { this.active_modal = None; cx.notify(); })))
-                .child(Button::new("nf-ok").primary().label(win.tr("dialog.create", "Create").to_string()).on_click(cx.listener(|this, _, w, cx| {
-                    let name = this.modal_query_input.read(cx).value().to_string();
-                    this.active_modal = None;
-                    if let Some(root) = this.config.get_active_workspace_root().cloned()
-                        && fs::validate_file_name(&name).is_ok()
-                    {
-                        let target = Path::new(&root.path).join(&name);
-                        if std::fs::OpenOptions::new().create_new(true).write(true).open(&target).is_ok() {
-                            apply_workspace_intent(
-                                this,
-                                WorkspaceIntent::FileCreated {
-                                    path: target.to_string_lossy().to_string(),
-                                    root_id: root.id.clone(),
-                                },
-                                Some(w),
-                                cx,
-                            );
-                        }
-                    }
-                    cx.notify();
-                }))),
-        )
-}
-
-fn render_new_folder_prompt(win: &MarkPureWindow, parent: &str, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
-    let parent_dir = parent.to_string();
-    v_flex()
-        .gap_3()
-        .child(div().text_sm().child(win.tr("workspace.new_folder", "New Folder").to_string()))
-        .child(Input::new(&win.modal_query_input))
-        .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(Button::new("nd-cancel").secondary().label(win.tr("action.cancel", "Cancel").to_string()).on_click(cx.listener(|this, _, _, cx| { this.active_modal = None; cx.notify(); })))
-                .child(Button::new("nd-ok").primary().label(win.tr("dialog.create", "Create").to_string()).on_click(cx.listener(move |this, _, w, cx| {
-                    let name = this.modal_query_input.read(cx).value().to_string();
-                    this.active_modal = None;
-                    if fs::validate_file_name(&name).is_ok() {
-                        let target = Path::new(&parent_dir).join(&name);
-                        if std::fs::create_dir_all(&target).is_ok() {
-                            apply_workspace_intent(
-                                this,
-                                WorkspaceIntent::FolderCreated { path: target.to_string_lossy().to_string() },
-                                Some(w),
-                                cx,
-                            );
-                        }
-                    }
-                }))),
-        )
-}
-
-fn render_rename_prompt(win: &MarkPureWindow, old_path: &str, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
-    let old_p = old_path.to_string();
-    v_flex()
-        .gap_3()
-        .child(div().text_sm().child(win.tr("workspace.rename", "Rename").to_string()))
-        .child(Input::new(&win.modal_query_input))
-        .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(Button::new("rn-cancel").secondary().label(win.tr("action.cancel", "Cancel").to_string()).on_click(cx.listener(|this, _, _, cx| { this.active_modal = None; cx.notify(); })))
-                .child(Button::new("rn-ok").primary().label(win.tr("action.confirm", "Confirm").to_string()).on_click(cx.listener(move |this, _, w, cx| {
-                    let name = this.modal_query_input.read(cx).value().to_string();
-                    this.active_modal = None;
-                    if fs::validate_file_name(&name).is_ok()
-                        && let Some(parent) = Path::new(&old_p).parent()
-                    {
-                        let target = parent.join(&name);
-                        if std::fs::rename(&old_p, &target).is_ok() {
-                            apply_workspace_intent(
-                                this,
-                                WorkspaceIntent::Renamed {
-                                    old: old_p.clone(),
-                                    new: target.to_string_lossy().to_string(),
-                                },
-                                Some(w),
-                                cx,
-                            );
-                        }
-                    }
-                }))),
-        )
-}
-
-fn render_unsaved_dialog(win: &MarkPureWindow, tid: &str, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
-    let id1 = tid.to_string();
-    let id2 = tid.to_string();
-    let tab_name = win
-        .manager
-        .tabs
-        .iter()
-        .find(|t| t.id == tid)
-        .map(|t| t.document.file_name().to_string())
-        .unwrap_or_else(|| win.tr("tab.untitled", "Untitled").to_string());
-    let msg = win.tr_fmt("dialog.unsaved_message", "\"{name}\" has unsaved changes. Save before closing?", &[("name", &tab_name)]);
-    v_flex()
-        .gap_3()
-        .child(div().text_sm().child(win.tr("dialog.unsaved_title", "Save changes before closing?").to_string()))
-        .child(div().text_xs().text_color(rgba_to_hsla(win.cached_resolved_theme.text_secondary)).child(msg))
-        .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(Button::new("uc-cancel").secondary().label(win.tr("action.cancel", "Cancel").to_string()).on_click(cx.listener(|this, _, _w, cx| { this.active_modal = None; cx.notify(); })))
-                .child(Button::new("uc-disc").danger().label(win.tr("dialog.discard", "Don't Save").to_string()).on_click(cx.listener(move |this, _, w, cx| {
-                    this.active_modal = None;
-                    this.manager.close_tab(&id2);
-                    this.sync_source_editor_from_tab(w, cx);
-                    this.save_session_tabs();
-                    cx.notify();
-                })))
-                .child(Button::new("uc-save").primary().label(win.tr("dialog.save_and_close", "Save & Close").to_string()).on_click(cx.listener(move |this, _, w, cx| {
-                    this.active_modal = None;
-                    save_active_tab(this, false, now_ms());
-                    this.manager.close_tab(&id1);
-                    this.sync_source_editor_from_tab(w, cx);
-                    this.save_session_tabs();
-                    cx.notify();
-                }))),
-        )
-}
-
-fn render_conflict_dialog(win: &MarkPureWindow, tid: &str, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {
-    let id_reload = tid.to_string();
-    let tab_name = win
-        .manager
-        .tabs
-        .iter()
-        .find(|t| t.id == tid)
-        .map(|t| t.document.file_name().to_string())
-        .unwrap_or_default();
-    let msg = win.tr_fmt("dialog.file_changed_message", "{name} was modified externally. Reload?", &[("name", &tab_name)]);
-    v_flex()
-        .gap_3()
-        .child(div().text_sm().child(win.tr("dialog.file_changed_title", "File Modified Externally").to_string()))
-        .child(div().text_xs().text_color(rgba_to_hsla(win.cached_resolved_theme.text_secondary)).child(msg))
-        .child(
-            h_flex()
-                .justify_end()
-                .gap_2()
-                .child(Button::new("cf-keep").secondary().label(win.tr("dialog.keep_mine", "Keep Mine").to_string()).on_click(cx.listener(|this, _, _w, cx| { this.active_modal = None; cx.notify(); })))
-                .child(Button::new("cf-reload").primary().label(win.tr("dialog.reload", "Reload").to_string()).on_click(cx.listener(move |this, _, w, cx| {
-                    this.active_modal = None;
-                    if let Some(t) = this.manager.tabs.iter_mut().find(|t| t.id == id_reload) {
-                        let _ = t.reload_from_disk(now_ms());
-                    }
-                    this.sync_source_editor_from_tab(w, cx);
-                    cx.notify();
-                }))),
-        )
 }
 
 fn render_diagram_zoom(win: &MarkPureWindow, src: &str, cx: &mut Context<MarkPureWindow>) -> impl IntoElement {

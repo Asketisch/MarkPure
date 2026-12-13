@@ -1,15 +1,24 @@
 //! WYSIWYG 浮动格式化/图片/表格气泡、光标锚定 `/` `@` `[[` 自动补全弹层、编辑器右键菜单及原生输入法 (`EntityInputHandler`)。
+//!
+//! 这些浮层画在编辑画布上方、与画布同处一棵元素树，每个都挂了
+//! `on_any_mouse_down(.., cx.stop_propagation())`：鼠标按下不再冒泡到画布的处理器
+//! （它会把选区换成光标、挪走光标、清掉工具栏状态）。回归：选中文字后点浮动格式条
+//! 的「加粗」只会清掉选区；右键菜单的「复制」复制不到东西。做法与 gpui-component
+//! 的对话框 / 菜单项一致。
 
 pub use crate::context_menus::render_global_context_menu;
+
 use crate::commands_exec::{
-    execute_app_command, save_active_tab, wysiwyg_copy, wysiwyg_cut, wysiwyg_paste,
-    wysiwyg_select_all,
+    execute_app_command, open_modal_with_focus, save_active_tab, wysiwyg_copy, wysiwyg_cut,
+    wysiwyg_paste, wysiwyg_select_all,
 };
 use crate::context_menus::ctx_item;
 use crate::i18n_helpers::quick_insert_text;
+use crate::popup_state::popup_still_valid;
 use crate::state::{EditorPopup, MarkPureWindow, ModalKind, now_ms};
 use crate::theme_bridge::{mix_rgba, rgba_to_hsla};
-use crate::ui_chrome::icon_btn;
+use crate::toolbar::edit_selection;
+use crate::ui_chrome::{icon_btn, observed};
 use crate::wysiwyg_canvas::{pf, screen_pt_to_doc};
 use gpui_kit::{
     Bounds, Context, EntityInputHandler, InteractiveElement as _, ParentElement as _, Pixels,
@@ -19,11 +28,10 @@ use gpui_kit::{
 };
 use gpui_kit::TestSupportExt as _;
 
-use markdown::TableOpType;
 use markdown::ast::ImageAlign;
 use mp_editor::{
-    AppCommand, apply_quick_insert, apply_table_op, search_quick_insert, toggle_inline_wrap,
-    update_image_attrs, wikilink_candidates,
+    AppCommand, TableTool, ViewMode, apply_quick_insert, apply_table_tool, complete_wikilink, search_quick_insert,
+    table_cell_at, toggle_inline_wrap, update_image_attrs, wikilink_candidates,
 };
 use mt_core::selection::Selection;
 use std::ops::Range;
@@ -34,13 +42,20 @@ pub fn attach_floating_overlays(
     cx: &mut Context<MarkPureWindow>,
 ) -> gpui_kit::Div {
     let t = &win.cached_resolved_theme;
-    // 1. 选区浮动格式条（全 SVG 图标）
-    if let Some(tab) = win.manager.active_tab()
+    // 浮动工具栏贴在编辑区右上角；查找栏开着时它多占一行，工具栏整体下移。
+    let overlay_top = if win.find_open { 100.0 } else { 52.0 };
+
+    // 1. 选区浮动格式条（全 SVG 图标）。查找栏开着时不显示：它和查找栏画在同一
+    //    高度，会盖住「上一个 / 下一个 / 全部替换」——查找时选中的是匹配，不是要
+    //    格式化的文字。回归：查找栏里点「下一个」实际点到的是「斜体」。
+    if !win.find_open
+        && let Some(tab) = win.manager.active_tab()
         && tab.selection.primary().is_some_and(|r| !r.is_empty())
     {
         root = root.child(
             h_flex()
                 .id("sel-toolbar").test_support()
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .absolute()
                 .top(px(12.0))
                 .right(px(20.0))
@@ -51,12 +66,12 @@ pub fn attach_floating_overlays(
                 .border_1()
                 .border_color(rgba_to_hsla(t.border))
                 .bg(rgba_to_hsla(t.bg_secondary))
-                .child(icon_btn("sb-b", "bold", win.tr("toolbar.bold", "Bold"), false, t, cx.listener(|this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { toggle_inline_wrap(tb, "**", now_ms()); } cx.notify(); })))
-                .child(icon_btn("sb-i", "italic", win.tr("toolbar.italic", "Italic"), false, t, cx.listener(|this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { toggle_inline_wrap(tb, "*", now_ms()); } cx.notify(); })))
-                .child(icon_btn("sb-c", "code", win.tr("toolbar.inline_code", "Code"), false, t, cx.listener(|this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { toggle_inline_wrap(tb, "`", now_ms()); } cx.notify(); })))
-                .child(icon_btn("sb-s", "strikethrough", win.tr("toolbar.strikethrough", "Strike"), false, t, cx.listener(|this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { toggle_inline_wrap(tb, "~~", now_ms()); } cx.notify(); })))
-                .child(icon_btn("sb-h", "highlighter", win.tr("toolbar.highlight", "Highlight"), false, t, cx.listener(|this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { toggle_inline_wrap(tb, "==", now_ms()); } cx.notify(); })))
-                .child(icon_btn("sb-l", "link", win.tr("dialog.insert_link", "Insert Link"), false, t, cx.listener(|this, _, w, cx| { this.modal_query_input.update(cx, |s, cx| { s.set_value("https://", w, cx); s.focus(w, cx); }); this.active_modal = Some(ModalKind::LinkPrompt); cx.notify(); }))),
+                .child(icon_btn("sb-b", "bold", win.tr("toolbar.bold", "Bold"), false, t, cx.listener(|this, _, win, cx| edit_selection(this, win, cx, |tb| toggle_inline_wrap(tb, "**", now_ms())))))
+                .child(icon_btn("sb-i", "italic", win.tr("toolbar.italic", "Italic"), false, t, cx.listener(|this, _, win, cx| edit_selection(this, win, cx, |tb| toggle_inline_wrap(tb, "*", now_ms())))))
+                .child(icon_btn("sb-c", "code", win.tr("toolbar.inline_code", "Code"), false, t, cx.listener(|this, _, win, cx| edit_selection(this, win, cx, |tb| toggle_inline_wrap(tb, "`", now_ms())))))
+                .child(icon_btn("sb-s", "strikethrough", win.tr("toolbar.strikethrough", "Strike"), false, t, cx.listener(|this, _, win, cx| edit_selection(this, win, cx, |tb| toggle_inline_wrap(tb, "~~", now_ms())))))
+                .child(icon_btn("sb-h", "highlighter", win.tr("toolbar.highlight", "Highlight"), false, t, cx.listener(|this, _, win, cx| edit_selection(this, win, cx, |tb| toggle_inline_wrap(tb, "==", now_ms())))))
+                .child(icon_btn("sb-l", "link", win.tr("dialog.insert_link", "Insert Link"), false, t, cx.listener(|this, _, w, cx| open_modal_with_focus(this, ModalKind::LinkPrompt, w, cx)))),
         );
     }
 
@@ -66,6 +81,7 @@ pub fn attach_floating_overlays(
         root = root.child(
             h_flex()
                 .id("img-toolbar").test_support()
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .absolute()
                 .bottom(px(16.0))
                 .right(px(20.0))
@@ -84,14 +100,29 @@ pub fn attach_floating_overlays(
         );
     }
 
-    // 3. 表格浮动增删行列栏
-    if let Some((range, row, col)) = win.active_table_hit.clone() {
-        let (r1, r2, r3, r4) = (range.clone(), range.clone(), range.clone(), range);
+    // 3. 表格浮动增删行列栏：挂在光标所在的单元格上——光标挪到哪一格就对哪一格
+    //    操作，离开表格就消失。回归：此前目标格是点单元格那一刻记下的，用 Tab
+    //    把光标挪走之后工具栏仍作用在原来那一格。预览是阅读视图，不给编辑工具。
+    if win.view_mode() != ViewMode::Preview
+        && let Some(tab) = win.manager.active_tab()
+        && table_cell_at(tab, tab.selection.primary_position().unwrap_or(0)).is_some()
+    {
+        let bar = |id: &'static str, label: String, danger: bool, tool: TableTool, cx: &mut Context<MarkPureWindow>| {
+            let mut btn = Button::new(id).compact().label(label);
+            if danger {
+                btn = btn.danger();
+            } else {
+                btn = btn.secondary();
+            }
+            btn.on_click(cx.listener(move |this, _, _, cx| this.table_tool(tool, cx)))
+        };
+        let label = |key: &str, fallback: &str| win.tr(key, fallback).to_string();
         root = root.child(
             h_flex()
                 .id("tbl-toolbar").test_support()
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                 .absolute()
-                .top(px(52.0))
+                .top(px(overlay_top))
                 .right(px(20.0))
                 .gap_1()
                 .px_2()
@@ -100,15 +131,18 @@ pub fn attach_floating_overlays(
                 .border_1()
                 .border_color(rgba_to_hsla(t.border))
                 .bg(rgba_to_hsla(t.bg_secondary))
-                .child(Button::new("tb-ar").secondary().compact().label(win.tr("table.add_row", "+Row").to_string()).on_click(cx.listener(move |this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { apply_table_op(tb, r1.clone(), &TableOpType::InsertRowAfter { row_idx: row }, now_ms()); } cx.notify(); })))
-                .child(Button::new("tb-ac").secondary().compact().label(win.tr("table.add_col", "+Col").to_string()).on_click(cx.listener(move |this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { apply_table_op(tb, r2.clone(), &TableOpType::InsertColumnAfter { col_idx: col }, now_ms()); } cx.notify(); })))
-                .child(Button::new("tb-dr").danger().compact().label(win.tr("table.del_row", "-Row").to_string()).on_click(cx.listener(move |this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { apply_table_op(tb, r3.clone(), &TableOpType::DeleteRow { row_idx: row }, now_ms()); } cx.notify(); })))
-                .child(Button::new("tb-dc").danger().compact().label(win.tr("table.del_col", "-Col").to_string()).on_click(cx.listener(move |this, _, _, cx| { if let Some(tb) = this.manager.active_tab_mut() { apply_table_op(tb, r4.clone(), &TableOpType::DeleteColumn { col_idx: col }, now_ms()); } cx.notify(); }))),
+                .child(observed("tb-ar-hit", bar("tb-ar", label("table.add_row", "+Row"), false, TableTool::AddRow, cx)))
+                .child(observed("tb-ac-hit", bar("tb-ac", label("table.add_col", "+Col"), false, TableTool::AddColumn, cx)))
+                .child(observed("tb-dr-hit", bar("tb-dr", label("table.del_row", "-Row"), true, TableTool::DeleteRow, cx)))
+                .child(observed("tb-dc-hit", bar("tb-dc", label("table.del_col", "-Col"), true, TableTool::DeleteColumn, cx))),
         );
     }
 
     // 4. 光标锚定的 `/` `@` `[[` 补全与编辑器右键菜单
-    if let Some(pop) = &win.popup_menu {
+    // 光标已经离开触发文字的补全弹层不再画（下一帧按键时会被收起）。
+    if let Some(pop) = &win.popup_menu
+        && win.manager.active_tab().is_none_or(|tab| popup_still_valid(tab, pop))
+    {
         let (ax, ay) = caret_popup_anchor(win);
         let sel_bg = rgba_to_hsla(mix_rgba(t.accent, t.bg, 0.18));
         let hover_bg = rgba_to_hsla(mix_rgba(t.text, t.bg, 0.08));
@@ -119,6 +153,7 @@ pub fn attach_floating_overlays(
                 let sel_i = win.popup_selected_idx.min(items.len().saturating_sub(1));
                 let mut box_el = v_flex()
                     .id("qi-pop").test_support()
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .absolute()
                     .left(px(ax))
                     .top(px(ay))
@@ -131,6 +166,16 @@ pub fn attach_floating_overlays(
                     .border_1()
                     .border_color(rgba_to_hsla(t.border))
                     .bg(rgba_to_hsla(t.bg));
+                if items.is_empty() {
+                    box_el = box_el.child(
+                        div()
+                            .id("qi-none").test_support()
+                            .p_2()
+                            .text_xs()
+                            .text_color(rgba_to_hsla(t.text_secondary))
+                            .child(win.tr("quick_insert.no_match", "No matching items").to_string()),
+                    );
+                }
                 for (i, it) in items.into_iter().take(14).enumerate() {
                     let id = it.id;
                     let is_sel = i == sel_i;
@@ -138,6 +183,7 @@ pub fn attach_floating_overlays(
                     box_el = box_el.child(
                         h_flex()
                             .id(SharedString::from(format!("qi-{i}")))
+                            .test_support()
                             .justify_between()
                             .items_center()
                             .px_2()
@@ -185,6 +231,7 @@ pub fn attach_floating_overlays(
                 let sel_i = win.popup_selected_idx.min(cands.len().saturating_sub(1));
                 let mut box_el = v_flex()
                     .id("wl-pop").test_support()
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .absolute()
                     .left(px(ax))
                     .top(px(ay))
@@ -198,7 +245,14 @@ pub fn attach_floating_overlays(
                     .border_color(rgba_to_hsla(t.border))
                     .bg(rgba_to_hsla(t.bg));
                 if cands.is_empty() {
-                    box_el = box_el.child(div().p_2().text_xs().text_color(rgba_to_hsla(t.text_secondary)).child(win.tr("link_suggest.no_match", "No matching files").to_string()));
+                    box_el = box_el.child(
+                        div()
+                            .id("wl-none").test_support()
+                            .p_2()
+                            .text_xs()
+                            .text_color(rgba_to_hsla(t.text_secondary))
+                            .child(win.tr("link_suggest.no_match", "No matching files").to_string()),
+                    );
                 }
                 for (i, (stem, _)) in cands.into_iter().take(12).enumerate() {
                     let s_ins = stem.clone();
@@ -206,6 +260,7 @@ pub fn attach_floating_overlays(
                     box_el = box_el.child(
                         div()
                             .id(SharedString::from(format!("wl-{i}")))
+                            .test_support()
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -217,10 +272,7 @@ pub fn attach_floating_overlays(
                             .child(format!("[[{stem}]]"))
                             .on_click(cx.listener(move |this, _, _w, cx| {
                                 if let Some(tb) = this.manager.active_tab_mut() {
-                                    let head = tb.selection.primary_position().unwrap_or(trig);
-                                    tb.document.replace(trig, head, &format!("[[{s_ins}]]"));
-                                    tb.selection = Selection::single(trig + s_ins.chars().count() + 4);
-                                    tb.commit_snapshot(now_ms());
+                                    complete_wikilink(tb, trig, &s_ins, now_ms());
                                 }
                                 this.popup_menu = None;
                                 cx.notify();
@@ -233,6 +285,7 @@ pub fn attach_floating_overlays(
                 let (cx_x, cx_y) = win.last_canvas_bounds.map(|b| (pf(pos.x) - pf(b.origin.x), pf(pos.y) - pf(b.origin.y))).unwrap_or((pf(pos.x), pf(pos.y)));
                 let menu = v_flex()
                     .id("ctx-pop").test_support()
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .absolute()
                     .left(px(cx_x.max(8.0)))
                     .top(px(cx_y.max(8.0)))
@@ -259,6 +312,22 @@ pub fn attach_floating_overlays(
         }
     }
     root
+}
+
+impl MarkPureWindow {
+    /// 表格工具栏的一次操作：作用在光标当前所在的单元格上（点击那一刻重新找，
+    /// 不沿用上一帧渲染时记下的坐标）。
+    fn table_tool(&mut self, tool: TableTool, cx: &mut Context<Self>) {
+        let applied = self.manager.active_tab_mut().is_some_and(|tab| {
+            tab.note_selection_before_edit();
+            let pos = tab.selection.primary_position().unwrap_or(0);
+            table_cell_at(tab, pos).is_some_and(|cell| apply_table_tool(tab, cell, tool, now_ms()))
+        });
+        if applied {
+            self.caret_seen = None;
+        }
+        cx.notify();
+    }
 }
 
 fn caret_popup_anchor(win: &MarkPureWindow) -> (f32, f32) {
@@ -304,15 +373,21 @@ impl EntityInputHandler for MarkPureWindow {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.manager.active_tab_mut() {
+            // 组字中的预编辑文本只存在于排版覆写里，没有写进文档；系统上屏时
+            // 带的「被标记区间」指的是那段预编辑，不能拿它去删文档里的真实内容。
+            // 回归：`AB` 中间用输入法上屏一个「中」得到 `A中`，吞掉了后面的 `B`。
+            let composing = tab.ime_preedit.is_some();
             tab.ime_preedit = None;
-            if let Some(r) = range {
+            if let Some(r) = range.filter(|_| !composing) {
+                tab.note_selection_before_edit();
                 let c0 = tab.document.utf16_to_char(r.start);
                 let c1 = tab.document.utf16_to_char(r.end);
                 tab.document.replace(c0, c1, text);
                 tab.selection = Selection::single(c0 + text.chars().count());
                 tab.commit_snapshot(now_ms());
             } else {
-                mp_editor::insert_inline_text(tab, text, now_ms());
+                // 落在当前选区 / 光标处；输入法上屏不做自动配对。
+                mp_editor::live_ops::insert_text_with_options(tab, text, false, now_ms());
             }
         }
         window.notify_text_input_changed(&self.focus_handle);

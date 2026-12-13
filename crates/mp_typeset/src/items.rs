@@ -176,10 +176,66 @@ pub struct LaidBlock {
     pub source_range: Range<usize>,
     pub start_line: usize,
     pub block_hash: u64,
+    /// 这一块在文档里的序号（折叠、表格单元格的热区按它指回所属的块）。
+    pub block_index: usize,
     pub shed: bool,
 }
 
 impl LaidBlock {
+    /// 同一个块的离屏副本：保留高度、源区间与表格滚动信息，不带图元 / 热区 / 锚点。
+    /// 长文档每帧都要靠它算远端块的位置，深拷贝图元再立刻释放是纯浪费。
+    pub(crate) fn shed_clone(&self) -> LaidBlock {
+        LaidBlock {
+            height: self.height,
+            items: Vec::new(),
+            hits: Vec::new(),
+            anchors: Vec::new(),
+            scroller: self.scroller.clone(),
+            source_range: self.source_range.clone(),
+            start_line: self.start_line,
+            block_hash: self.block_hash,
+            block_index: self.block_index,
+            shed: true,
+        }
+    }
+
+    /// 把这一块记到文档里的新位置上。
+    ///
+    /// 排版缓存按内容做键：内容没变的块，上面增删过内容之后整体挪了位置；两段内容
+    /// 相同的块还会共用同一条缓存。所以缓存命中拿到的块带着的是**上一次排版时**的
+    /// 源字节、起始行号和块序号——图元坐标只依赖内容不用动，位置信息在这里换掉。
+    ///
+    /// 回归：在文档前部插入一段之后，下面各段的行号不跟着变（行号栏显示
+    /// `[1, 3, 5]`，应为 `[1, 3, 5, 7]`），点进去、按 ↑↓ 进去时光标落在旧字节上。
+    pub(crate) fn relocate(&mut self, block_index: usize, range: &Range<usize>, start_line: usize) {
+        let delta = range.start as isize - self.source_range.start as isize;
+        let shift = |byte: usize| (byte as isize + delta).max(0) as usize;
+        if delta != 0 {
+            for a in &mut self.anchors {
+                a.source_byte = shift(a.source_byte);
+            }
+            for hit in &mut self.hits {
+                match &mut hit.kind {
+                    HitKind::Checkbox { source_byte, .. } | HitKind::FootnoteRef { source_byte, .. } => {
+                        *source_byte = shift(*source_byte);
+                    }
+                    HitKind::Image(r) => *r = shift(r.start)..shift(r.end),
+                    _ => {}
+                }
+            }
+        }
+        for hit in &mut self.hits {
+            match &mut hit.kind {
+                HitKind::HeadingFold(bi) => *bi = block_index,
+                HitKind::TableCell { block_index: bi, .. } => *bi = block_index,
+                _ => {}
+            }
+        }
+        self.source_range = range.clone();
+        self.start_line = start_line;
+        self.block_index = block_index;
+    }
+
     pub fn shed_items(&mut self) {
         if !self.shed {
             self.items.clear();

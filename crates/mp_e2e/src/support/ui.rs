@@ -22,14 +22,24 @@ pub struct UiSnapshot {
     pub toolbar: bool,
     pub find_open: bool,
     pub find_matches: usize,
+    /// 查找栏当前匹配的序号（1 起）；没有匹配时为 0。
+    pub find_index: usize,
     pub read_only: bool,
     pub external_conflict: bool,
+    /// Zen 模式：顶栏、标签栏、工具栏、侧栏、状态栏全部收起。
+    pub zen: bool,
+    /// 打字机滚动：光标行保持在视口固定高度。
+    pub typewriter: bool,
+    /// 专注模式：淡化光标所在块以外的内容。
+    pub focus: bool,
     /// 活动文档的字符数。
     pub chars: usize,
     pub dirty: bool,
     /// 光标位置 (行, 列)，1-based。
     pub caret: Option<(usize, usize)>,
     pub selections: usize,
+    /// 主选区选中的文字（截到 60 字符）；没有选区时为空串。
+    pub selected: String,
     /// 本帧已注册（`.test_support()`）且可见的元素 id。
     pub observed: Vec<String>,
 }
@@ -43,6 +53,10 @@ impl UiSnapshot {
                 (line + 1, pos - t.document.line_to_char(line) + 1)
             })
         });
+        let selected = tab
+            .and_then(|t| t.selection.primary().filter(|r| !r.is_empty()).map(|r| (t, r)))
+            .map(|(t, r)| t.document.rope().slice(r.from()..r.to()).to_string().chars().take(60).collect())
+            .unwrap_or_default();
         let observed = window
             .elements()
             .iter()
@@ -75,12 +89,17 @@ impl UiSnapshot {
             toolbar: win.show_toolbar,
             find_open: win.find_open,
             find_matches: win.find_matches.len(),
+            find_index: if win.find_matches.is_empty() { 0 } else { win.find_index % win.find_matches.len() + 1 },
             read_only: tab.is_some_and(|t| t.read_only),
             external_conflict: tab.is_some_and(|t| t.external_conflict),
+            zen: win.zen_mode,
+            typewriter: win.typewriter_mode,
+            focus: win.focus_mode,
             chars: tab.map(|t| t.document.len_chars()).unwrap_or(0),
             dirty: tab.is_some_and(|t| t.document.is_dirty()),
             caret,
             selections: tab.map(|t| t.selection.ranges.len()).unwrap_or(0),
+            selected,
             observed,
         }
     }
@@ -89,13 +108,14 @@ impl UiSnapshot {
     pub fn brief(&self) -> String {
         let caret = self.caret.map(|(l, c)| format!("{l}:{c}")).unwrap_or_else(|| "-".into());
         format!(
-            "tabs={:?} {}{} 字符={} 光标={}{}",
+            "tabs={:?} {}{} 字符={} 光标={}{}{}",
             self.tabs,
             self.view_mode,
             self.vim.as_deref().map(|v| format!(" vim={v}")).unwrap_or_default(),
             self.chars,
             caret,
             self.status.as_deref().map(|s| format!(" 状态={s:?}")).unwrap_or_default(),
+            if self.selected.is_empty() { String::new() } else { format!(" 选区={:?}", self.selected) },
         )
     }
 
@@ -114,18 +134,23 @@ impl UiSnapshot {
             "toolbar": self.toolbar,
             "find_open": self.find_open,
             "find_matches": self.find_matches,
+            "find_index": self.find_index,
             "read_only": self.read_only,
             "external_conflict": self.external_conflict,
+            "zen": self.zen,
+            "typewriter": self.typewriter,
+            "focus": self.focus,
             "chars": self.chars,
             "dirty": self.dirty,
             "caret": self.caret,
             "selections": self.selections,
+            "selected": self.selected,
             "observed": self.observed,
         })
     }
 }
 
-fn id_name(id: &ElementId) -> String {
+pub fn id_name(id: &ElementId) -> String {
     // ElementId 的 Debug 形如 `Name("sidebar-tree-scroll")` / `NamedInteger("input", 4294967310)`；
     // 取括号内的引号字符串，与场景写的 `.id("...")` 名字对得上。
     let text = format!("{id:?}");

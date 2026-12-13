@@ -229,6 +229,7 @@ pub fn layout_code_block(
         source_range: fence_range.clone(),
         start_line: 0,
         block_hash: 0,
+        block_index: 0,
         shed: false,
     }
 }

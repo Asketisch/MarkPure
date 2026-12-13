@@ -191,6 +191,12 @@ pub fn interpret(cmd: AppCommand, state: &mut CommandState) -> Vec<Effect> {
             state.view_mode = target;
             vec![Effect::TabEdit(TabEdit::SetViewMode(target)), Effect::SyncSourceEditor]
         }
+        // 预览是阅读视图：不画行号、软换行按 CommonMark 折行、不接受编辑。
+        C::ViewTogglePreviewMode => {
+            let target = if state.view_mode == ViewMode::Preview { ViewMode::Wysiwyg } else { ViewMode::Preview };
+            state.view_mode = target;
+            vec![Effect::TabEdit(TabEdit::SetViewMode(target)), Effect::SyncSourceEditor]
+        }
         C::ViewToggleFocusMode => {
             state.focus_mode = !state.focus_mode;
             vec![]

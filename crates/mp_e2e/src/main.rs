@@ -43,6 +43,11 @@ fn catalog() -> Vec<Scenario> {
     all.extend(scenarios::workspace::all());
     all.extend(scenarios::export::all());
     all.extend(scenarios::settings::all());
+    all.extend(scenarios::views::all());
+    all.extend(scenarios::mouse::all());
+    all.extend(scenarios::blocks::all());
+    all.extend(scenarios::chrome::all());
+    all.extend(scenarios::flows::all());
     all.extend(scenarios::probe::all());
     all
 }
@@ -129,8 +134,10 @@ fn spawn_child(exe: &std::path::Path, id: &str) -> ChildOutcome {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn scenario child");
-    // 场景硬上限：卡死的场景必须在 CI 超时之前自己失败。
-    let deadline = Duration::from_secs(120);
+    // 场景硬上限：卡死的场景必须在 CI 超时之前自己失败。性能探针一轮要跑三档规模，
+    // 给它放宽。
+    let limit = std::env::var("MP_E2E_SCENE_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+    let deadline = Duration::from_secs(limit);
     let began = Instant::now();
     let mut stderr = String::new();
     loop {
