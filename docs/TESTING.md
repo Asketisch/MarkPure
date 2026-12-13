@@ -66,18 +66,18 @@ MarkPure 的验证分三层，按 Claude Code 团队验证方法论（E2E 证据
 |---|---|
 | `markdown/tests/properties.rs` | SourceMap `source_of`↔`text_of_source` 互逆（锚点内）；`shift_source` 逐锚点 clamp 复合 |
 | `markdown/tests/properties_table.rs` | `render_table(parse_table(t))` 不动点；`FormatAlign` 幂等 |
-| `core-lib/tests/properties.rs` | `lint_markdown` 幂等 |
-| `core-lib/tests/properties_config.rs` | `migrate_workspace_roots` 幂等；load→save→load 收敛 |
-| `vim/tests/properties.rs` | 任意键序列模式封闭、ex 解析不 panic、pending 序列化可打印 |
+| `mt_core/tests/properties.rs` | `lint_markdown` 幂等 |
+| `mt_core/tests/properties_config.rs` | `migrate_workspace_roots` 幂等；load→save→load 收敛 |
+| `mp_vim/tests/properties.rs` | 任意键序列模式封闭、ex 解析不 panic、pending 序列化可打印 |
 | `fs/tests/properties.rs` | read→write：写回成功则编码/换行保持；写回被拒绝（有损解码，如 Big5 非法序列）则文件逐字节不变 |
-| `typeset/tests/properties.rs` | `byte_to_point`→`point_to_byte` 落回同一排版块 |
-| `editor/tests/properties.rs` | undo 到根恢复初始、redo 到最深恢复最终 |
+| `mp_typeset/tests/properties.rs` | `byte_to_point`→`point_to_byte` 落回同一排版块 |
+| `mp_editor/tests/properties.rs` | undo 到根恢复初始、redo 到最深恢复最终 |
 
 性质边界（已知设计语义，非 bug）：SourceMap 锚点间隙不互逆、typeset 无排版块（水平线/脚注定义）坐标反查非定义域——测试在这些域内跳过而非放宽断言。
 
 ## 差分
 
-以**未提交重写前的旧实现** `f5ebf3f`（= HEAD = main）为 oracle：
+以**重写前的旧实现** `f5ebf3f` 为 oracle（生成 golden 时用 git worktree 拉出该提交）：
 
 ```bash
 ./scripts/differential-goldens.sh   # 建旧 worktree → 旧 dumper 跑语料 → goldens/goldens.json
@@ -93,11 +93,11 @@ cargo test -p markdown --test goldens   # 当前实现 vs golden
 
 | 改动 | 必跑 |
 |---|---|
-| `document/edits.rs`、`selection/*` | `prop_`（editor）+ `editing/` 多光标场景 |
+| `document/edits.rs`、`selection/*` | `prop_`（mp_editor）+ `editing/` 多光标场景 |
 | `fs/io.rs` | `file_fidelity/` 全部 |
 | `config/*`、`keymap.rs` | `settings/` + `prop_config` |
 | `live_ops.rs`、`wysiwyg_canvas.rs`、`wysiwyg_gutter.rs` | `editing/` 全部 |
-| `typeset/src/inline*.rs`（分词 / 行内排版） | `smoke/welcome_gallery` + `mp_typeset` 单测 |
+| `mp_typeset/src/inline*.rs`（分词 / 行内排版） | `smoke/welcome_gallery` + `mp_typeset` 单测 |
 | `command_registry/`、`keymap.rs` | `settings/keybinding_override` |
 | `markdown/*`、`export/*` | `prop_`（markdown）+ `export/` + 差分 |
 | 任何改动 | `verify.sh quick` |
@@ -107,7 +107,7 @@ cargo test -p markdown --test goldens   # 当前实现 vs golden
 - 源码视图按真实键盘流驱动（当前用 `window.input` 直连 gpui-kit 输入；等源码编辑器聚焦语义稳定后改 `type_text`）。
 - PDF 文本抽取断言（`printpdf` CID → ToUnicode 解码；当前只验结构）。旧 `scripts/lib/pdf_extract.py` 可参照移植。
 - `workspace.replace` 通过**真实 UI 面板**（当前直接走 `WorkspaceHub` 服务层；等替换面板稳定后加命令流场景）。
-- 差分：TS/Tiptap oracle（`validate-markdown-roundtrip.ts`、`fuzz-markdown.ts`）需要 Node，暂不进 CI。
+- 差分：旧浏览器栈时代的往返 oracle 已随纯 Rust 重写退役，往返回归改由 `markdown` crate 属性测试承担；当前差分仅覆盖 Rust 侧 `to_html*` / `extract_*`。
 
 ## 硬性规则
 

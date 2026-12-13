@@ -55,6 +55,11 @@ pub(crate) fn is_cjk_char(ch: char) -> bool {
 /// UTF-8 字节；对 emoji（2 个 UTF-16 代理单元）我们记录两个代理
 /// 位置都指向 emoji UTF-8 字节的起始，从而保持不变量
 /// `map[location + length]` == 「范围最后一个字符之后的那个字节」。
+///
+/// 仅 macOS 原生 adapter 消费（NSSpellChecker 的 NSRange 是 UTF-16 偏移）；
+/// 非 macOS 平台上没有调用方，靠 `#[cfg_attr]` 只在 macOS 编译，避免
+/// Linux/Windows 的 `-D dead_code` 误报，测试仍在各平台跑。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn build_utf16_to_utf8_map(text: &str) -> Vec<usize> {
     let mut map = Vec::with_capacity(text.len() + 1);
     for (byte_idx, ch) in text.char_indices() {
